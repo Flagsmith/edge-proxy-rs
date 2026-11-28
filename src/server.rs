@@ -9,6 +9,10 @@ const DEFAULT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
 pub async fn run(settings: AppSettings) -> anyhow::Result<()> {
     setup_logging(&settings.logging);
 
+    if let Some(path) = &settings.missing_config_file_path {
+        info!("Configuration file at {} not found", path);
+    }
+
     info!("Starting Edge Proxy server...");
     info!("API URL: {}", settings.api_url);
     info!(
