@@ -222,8 +222,6 @@ impl EnvironmentService {
                 .client
                 .get(&next_url)
                 .header("X-Environment-Key", server_side_key);
-            // Core excludes marked fetches from API usage; the proxy reports
-            // served requests instead.
             if let Some(proxy_key) = &self.settings.proxy_key {
                 request = request.header("X-Proxy-Key", proxy_key);
             }
