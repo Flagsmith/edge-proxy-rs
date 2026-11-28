@@ -30,9 +30,6 @@ impl UsageProcessor {
         // TODO: consolidate with EnvironmentService's client into a single constructor
         let client = Client::builder()
             .timeout(Duration::from_secs(Self::USAGE_REQUEST_TIMEOUT_SECONDS))
-            // reqwest keeps custom headers across redirects; never let one
-            // carry the proxy key to another host.
-            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("Failed to create HTTP client");
         Self {
