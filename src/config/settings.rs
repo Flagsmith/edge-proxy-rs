@@ -131,6 +131,8 @@ pub struct AppSettings {
     pub logging: LoggingSettings,
     #[serde(default, deserialize_with = "json_str_or_native")]
     pub health_check: HealthCheckSettings,
+    #[serde(skip)]
+    pub missing_config_file_path: Option<String>,
 }
 
 fn default_api_url() -> String {
@@ -161,6 +163,7 @@ impl Default for AppSettings {
             server: ServerSettings::default(),
             logging: LoggingSettings::default(),
             health_check: HealthCheckSettings::default(),
+            missing_config_file_path: None,
         }
     }
 }
@@ -242,7 +245,7 @@ fn apply_env_overrides(
     Ok(config)
 }
 
-pub fn get_settings() -> Result<(AppSettings, Option<String>)> {
+pub fn get_settings() -> Result<AppSettings> {
     let config_file_path =
         std::env::var("CONFIG_PATH").unwrap_or_else(|_| "./config.json".to_string());
 
@@ -256,7 +259,9 @@ pub fn get_settings() -> Result<(AppSettings, Option<String>)> {
     let string_env_vars = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
     let config = apply_env_overrides(file_config, string_env_vars)?;
-    Ok((AppSettings::from_value(config)?, missing_config_file_path))
+    let mut settings = AppSettings::from_value(config)?;
+    settings.missing_config_file_path = missing_config_file_path;
+    Ok(settings)
 }
 
 #[cfg(test)]
