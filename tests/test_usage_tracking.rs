@@ -396,16 +396,25 @@ async fn test_static_environment_with_proxy_key_is_billed_like_a_discovered_one(
             server_side_key: "ser.static_key".to_string(),
         }],
     );
-    let service = EnvironmentService::new(config.clone());
-    let usage = UsageProcessor::new(&config);
-    service.refresh_environment_caches().await;
+    let (app, state) = create_router(config);
+    state.environments.refresh_environment_caches().await;
+    let server = TestServer::new(app).unwrap();
 
     // When both environments serve a request, and usage is flushed
-    usage.track("static_client", Resource::Flags);
-    usage.track(CLIENT_KEY, Resource::Flags);
-    assert!(usage.flush().await);
+    server
+        .get("/api/v1/flags")
+        .add_header("X-Environment-Key", "static_client")
+        .await
+        .assert_status_ok();
+    server
+        .get("/api/v1/flags")
+        .add_header("X-Environment-Key", CLIENT_KEY)
+        .await
+        .assert_status_ok();
+    assert!(state.usage.flush().await);
 
-    // Then every document fetch is marked and both environments are reported
+    // Then every document fetch carries the X-Proxy-Key header and both
+    // environments are reported
     let fetches = requests_to(&mock_server, "/environment-document/").await;
     assert!(!fetches.is_empty());
     assert!(
