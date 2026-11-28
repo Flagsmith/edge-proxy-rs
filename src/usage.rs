@@ -123,9 +123,12 @@ mod tests {
             count: 3,
         };
 
+        // When
+        let serialized = serde_json::to_value(&row).unwrap();
+
         // Then
         assert_eq!(
-            serde_json::to_value(&row).unwrap(),
+            serialized,
             serde_json::json!({
                 "client_side_key": "client",
                 "resource": "environment-document",
