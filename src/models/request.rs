@@ -1,3 +1,4 @@
+use crate::constants::{IDENTIFIER_MAX_LENGTH, TRAIT_KEY_MAX_LENGTH, TRAIT_VALUE_MAX_LENGTH};
 use flagsmith_flag_engine::identities::Trait as FlagsmithTrait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -5,10 +6,6 @@ use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use validator::{Validate, ValidationError};
-
-pub const TRAIT_KEY_MAX_LENGTH: u64 = 200;
-pub const TRAIT_VALUE_MAX_LENGTH: u64 = 2000;
-pub const IDENTIFIER_MAX_LENGTH: u64 = 2000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate, PartialEq, Eq)]
 pub struct TraitModel {
@@ -84,6 +81,7 @@ impl IdentityWithTraits {
 
     pub fn with_unique_traits(mut self) -> Self {
         let mut seen = HashSet::new();
+        // Reverse so retain keeps the last duplicate, then restore the original order.
         self.traits.reverse();
         self.traits.retain(|t| seen.insert(t.trait_key.clone()));
         self.traits.reverse();
