@@ -77,9 +77,10 @@ async fn setup_test_server(identity_store: Option<Arc<dyn IdentityStore>>) -> Te
         ..AppSettings::new()
     };
 
-    let (app, service) = create_router(settings, identity_store);
+    let (app, state) = create_router(settings, identity_store);
 
-    service
+    state
+        .environments
         .cache
         .put_environment(&environment_1_api_key(), environment_1())
         .await;
