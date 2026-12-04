@@ -407,3 +407,52 @@ async fn test_get_environment_document_client_key_rejected() {
     // Then
     response.assert_status(axum::http::StatusCode::UNAUTHORIZED);
 }
+
+#[rstest]
+#[case::is_not_set_matches("IS_NOT_SET", "segment_override")]
+#[case::is_set_does_not_match("IS_SET", "2.3")]
+#[tokio::test]
+async fn test_post_identity_null_trait_value_is_treated_as_unset(
+    #[case] operator: &str,
+    #[case] expected_value: &str,
+) {
+    // Given
+    let mut environment = environment_1();
+    environment["project"]["segments"] = json!([{
+        "id": 2,
+        "name": "plan_presence",
+        "rules": [{
+            "type": "ALL",
+            "rules": [],
+            "conditions": [{"operator": operator, "property_": "plan", "value": null}],
+        }],
+        "feature_states": [{
+            "multivariate_feature_state_values": [],
+            "feature_state_value": "segment_override",
+            "feature": {"name": "feature_2", "type": "STANDARD", "id": 2},
+            "enabled": true,
+            "featurestate_uuid": "uuid-segment-2",
+        }],
+    }]);
+    let server = setup_test_server_with_environment(environment).await;
+    let null_trait = json!({"trait_key": "plan", "trait_value": null});
+
+    // When
+    let response = server
+        .post("/api/v1/identities/")
+        .add_header("X-Environment-Key", &environment_1_api_key())
+        .json(&json!({"identifier": "test_identity", "traits": [null_trait]}))
+        .await;
+
+    // Then
+    response.assert_status_ok();
+    let body: serde_json::Value = response.json();
+    let feature_2 = body["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["feature"]["name"] == "feature_2")
+        .expect("feature_2 should be in response");
+    assert_eq!(feature_2["feature_state_value"], expected_value);
+    assert_eq!(body["traits"], json!([null_trait]));
+}

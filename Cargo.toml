@@ -1,6 +1,6 @@
 [package]
 name = "edge-proxy"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.85"
 license = "BSD-3-Clause"
@@ -15,6 +15,7 @@ tower-http = { version = "0.6", features = ["compression-gzip", "cors", "trace",
 reqwest = { version = "0.13", features = ["json", "gzip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_path_to_error = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 thiserror = "2"

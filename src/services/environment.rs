@@ -363,8 +363,12 @@ impl EnvironmentService {
                 EdgeProxyError::ServiceUnavailable("Environment not loaded".to_string())
             })?;
 
-        let flagsmith_traits: Vec<FlagsmithTrait> =
-            identity.traits.iter().map(Into::into).collect();
+        let flagsmith_traits: Vec<FlagsmithTrait> = identity
+            .traits
+            .iter()
+            .filter(|t| !t.trait_value.is_null())
+            .map(Into::into)
+            .collect();
 
         let context_with_identity =
             add_identity_to_context(&context, &identity.identifier, &flagsmith_traits);
