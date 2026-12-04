@@ -5,6 +5,7 @@ pub mod health;
 pub mod identities;
 
 use crate::config::AppSettings;
+use crate::identities::IdentityStore;
 use crate::middleware::{cors, usage};
 use crate::services::{EnvironmentService, UsageProcessor};
 use crate::state::AppState;
@@ -20,11 +21,19 @@ pub(crate) const FLAGS_PATH: &str = "/api/v1/flags";
 pub(crate) const IDENTITIES_PATH: &str = "/api/v1/identities";
 pub(crate) const ENVIRONMENT_DOCUMENT_PATH: &str = "/api/v1/environment-document";
 
-pub fn create_router(settings: AppSettings) -> (Router, AppState) {
+pub fn create_router(
+    settings: AppSettings,
+    identity_store: Option<Arc<dyn IdentityStore>>,
+) -> (Router, AppState) {
     let cors = cors::layer(&settings.allow_origins);
+    let usage = Arc::new(UsageProcessor::new(&settings));
+    let environment_service = EnvironmentService::new(settings);
     let state = AppState {
-        usage: Arc::new(UsageProcessor::new(&settings)),
-        environments: Arc::new(EnvironmentService::new(settings)),
+        usage,
+        environments: Arc::new(match identity_store {
+            Some(identity_store) => environment_service.with_identity_store(identity_store),
+            None => environment_service,
+        }),
     };
 
     let router = Router::new()

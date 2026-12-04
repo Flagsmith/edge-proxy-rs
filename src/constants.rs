@@ -1,0 +1,3 @@
+pub const TRAIT_KEY_MAX_LENGTH: u64 = 200;
+pub const TRAIT_VALUE_MAX_LENGTH: u64 = 2000;
+pub const IDENTIFIER_MAX_LENGTH: u64 = 2000;

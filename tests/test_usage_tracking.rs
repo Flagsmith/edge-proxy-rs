@@ -126,7 +126,7 @@ async fn test_served_requests_flush_aggregated_usage() {
     mount_config(&mock_server).await;
     mount_document(&mock_server).await;
     mount_usage(&mock_server, 204, None).await;
-    let (app, state) = create_router(settings(&mock_server.uri(), Some(PROXY_KEY), vec![]));
+    let (app, state) = create_router(settings(&mock_server.uri(), Some(PROXY_KEY), vec![]), None);
     state.environments.refresh_environment_caches().await;
     let server = TestServer::new(app).unwrap();
 
@@ -182,7 +182,7 @@ async fn test_unresolved_keys_are_never_counted() {
     let mock_server = MockServer::start().await;
     mount_config(&mock_server).await;
     mount_document(&mock_server).await;
-    let (app, state) = create_router(settings(&mock_server.uri(), Some(PROXY_KEY), vec![]));
+    let (app, state) = create_router(settings(&mock_server.uri(), Some(PROXY_KEY), vec![]), None);
     state.environments.refresh_environment_caches().await;
     let server = TestServer::new(app).unwrap();
 
@@ -230,7 +230,7 @@ async fn test_failed_requests_are_not_counted() {
         .mount(&mock_server)
         .await;
     mount_document(&mock_server).await;
-    let (app, state) = create_router(settings(&mock_server.uri(), Some(PROXY_KEY), vec![]));
+    let (app, state) = create_router(settings(&mock_server.uri(), Some(PROXY_KEY), vec![]), None);
     state.environments.refresh_environment_caches().await;
     let server = TestServer::new(app).unwrap();
 
@@ -396,7 +396,7 @@ async fn test_static_environment_with_proxy_key_is_billed_like_a_discovered_one(
             server_side_key: "ser.static_key".to_string(),
         }],
     );
-    let (app, state) = create_router(config);
+    let (app, state) = create_router(config, None);
     state.environments.refresh_environment_caches().await;
     let server = TestServer::new(app).unwrap();
 

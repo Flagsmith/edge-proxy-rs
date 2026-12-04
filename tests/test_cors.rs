@@ -17,7 +17,7 @@ async fn server_allowing(allow_origins: &[&str]) -> TestServer {
         allow_origins: allow_origins.iter().map(|o| o.to_string()).collect(),
         ..AppSettings::new()
     };
-    let (app, state) = create_router(settings);
+    let (app, state) = create_router(settings, None);
     state
         .environments
         .cache
