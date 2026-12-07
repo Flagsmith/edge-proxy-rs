@@ -223,8 +223,6 @@ fn read_config_file(path: &str) -> Result<Option<Value>> {
     })
 }
 
-/// Deserialises a setting given natively in the config file or as a JSON string
-/// from an environment variable.
 pub fn json_str_or_native<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -261,13 +259,9 @@ fn apply_env_overrides(
 
 pub struct LoadedConfig {
     pub config: Value,
-    /// Set when the config file does not exist, to the path that was tried
     pub missing_config_file_path: Option<String>,
 }
 
-/// Reads the config file and applies environment variable overrides for the
-/// top-level settings of `T`, so applications built on this crate can load their
-/// own settings the same way.
 pub fn load_config<T: Default + Serialize>() -> Result<LoadedConfig> {
     let config_file_path =
         std::env::var("CONFIG_PATH").unwrap_or_else(|_| "./config.json".to_string());
@@ -358,14 +352,14 @@ mod tests {
 
     #[test]
     fn test_env_overrides_apply_to_the_settings_named_in_defaults() {
-        // Given defaults of an application with its own setting
+        // Given
         let defaults = serde_json::json!({"identity_db": null});
         let vars = [("IDENTITY_DB", "{}"), ("API_URL", "https://example.com")];
 
         // When
         let config = apply_env_overrides(serde_json::json!({}), &defaults, env(&vars)).unwrap();
 
-        // Then only that application's setting is picked up
+        // Then
         assert_eq!(config, serde_json::json!({"identity_db": "{}"}));
     }
 
