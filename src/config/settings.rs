@@ -223,7 +223,9 @@ fn read_config_file(path: &str) -> Result<Option<Value>> {
     })
 }
 
-fn json_str_or_native<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+/// Deserializes a setting given natively in the config file or as a JSON string
+/// from an environment variable.
+pub fn json_str_or_native<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: DeserializeOwned,
@@ -236,9 +238,9 @@ where
 
 fn apply_env_overrides(
     mut config: Value,
+    defaults: &Value,
     env_vars: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Value> {
-    let defaults = serde_json::to_value(AppSettings::default())?;
     let Value::Object(fields) = &mut config else {
         return Err(EdgeProxyError::ConfigurationError(
             "Config file must contain a JSON object".to_string(),
@@ -257,7 +259,16 @@ fn apply_env_overrides(
     Ok(config)
 }
 
-pub fn get_settings() -> Result<AppSettings> {
+pub struct LoadedConfig {
+    pub config: Value,
+    /// Set when the config file does not exist, to the path that was tried
+    pub missing_config_file_path: Option<String>,
+}
+
+/// Reads the config file and applies environment variable overrides for the
+/// top-level settings of `T`, so applications built on this crate can load their
+/// own settings the same way.
+pub fn load_config<T: Default + Serialize>() -> Result<LoadedConfig> {
     let config_file_path =
         std::env::var("CONFIG_PATH").unwrap_or_else(|_| "./config.json".to_string());
 
@@ -267,12 +278,21 @@ pub fn get_settings() -> Result<AppSettings> {
         None => (Value::Object(Map::new()), Some(config_file_path)),
     };
 
+    let defaults = serde_json::to_value(T::default())?;
     // vars() panics on non-UTF-8 entries, even ones unrelated to the proxy
     let string_env_vars = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    let config = apply_env_overrides(file_config, string_env_vars)?;
-    let mut settings = AppSettings::from_value(config)?;
-    settings.missing_config_file_path = missing_config_file_path;
+    let config = apply_env_overrides(file_config, &defaults, string_env_vars)?;
+    Ok(LoadedConfig {
+        config,
+        missing_config_file_path,
+    })
+}
+
+pub fn get_settings() -> Result<AppSettings> {
+    let loaded = load_config::<AppSettings>()?;
+    let mut settings = AppSettings::from_value(loaded.config)?;
+    settings.missing_config_file_path = loaded.missing_config_file_path;
     Ok(settings)
 }
 
@@ -332,6 +352,23 @@ mod tests {
         assert!(config.is_none());
     }
 
+    fn app_defaults() -> Value {
+        serde_json::to_value(AppSettings::default()).unwrap()
+    }
+
+    #[test]
+    fn test_env_overrides_apply_to_the_settings_named_in_defaults() {
+        // Given defaults of an application with its own setting
+        let defaults = serde_json::json!({"identity_db": null});
+        let vars = [("IDENTITY_DB", "{}"), ("API_URL", "https://example.com")];
+
+        // When
+        let config = apply_env_overrides(serde_json::json!({}), &defaults, env(&vars)).unwrap();
+
+        // Then only that application's setting is picked up
+        assert_eq!(config, serde_json::json!({"identity_db": "{}"}));
+    }
+
     fn env(vars: &[(&str, &str)]) -> Vec<(String, String)> {
         vars.iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
@@ -339,7 +376,7 @@ mod tests {
     }
 
     fn settings_from(config: Value, vars: &[(&str, &str)]) -> Result<AppSettings> {
-        AppSettings::from_value(apply_env_overrides(config, env(vars))?)
+        AppSettings::from_value(apply_env_overrides(config, &app_defaults(), env(vars))?)
     }
 
     #[test]
@@ -524,7 +561,8 @@ mod tests {
         let vars = [("PATH", "/usr/bin"), ("HOME", "not json")];
 
         // When
-        let config = apply_env_overrides(serde_json::json!({}), env(&vars)).unwrap();
+        let config =
+            apply_env_overrides(serde_json::json!({}), &app_defaults(), env(&vars)).unwrap();
 
         // Then
         assert_eq!(config, serde_json::json!({}));
