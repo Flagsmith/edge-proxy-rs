@@ -223,7 +223,7 @@ fn read_config_file(path: &str) -> Result<Option<Value>> {
     })
 }
 
-/// Deserializes a setting given natively in the config file or as a JSON string
+/// Deserialises a setting given natively in the config file or as a JSON string
 /// from an environment variable.
 pub fn json_str_or_native<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
 where
