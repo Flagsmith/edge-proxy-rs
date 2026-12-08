@@ -3,18 +3,12 @@ use async_trait::async_trait;
 
 #[async_trait]
 pub trait IdentityStore: Send + Sync {
-    async fn load_traits(
-        &self,
-        environment: &serde_json::Value,
-        identity: &IdentityWithTraits,
-    ) -> IdentityTraits;
-
-    fn save_traits(
+    async fn sync_traits(
         &self,
         environment: &serde_json::Value,
         identity: &IdentityWithTraits,
         key_type: EnvironmentKeyType,
-    );
+    ) -> IdentityTraits;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

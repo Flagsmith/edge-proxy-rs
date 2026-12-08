@@ -398,18 +398,17 @@ impl EnvironmentService {
             .ok_or_else(|| {
                 EdgeProxyError::ServiceUnavailable("Environment not loaded".to_string())
             })?;
-        let traits = identity_store.load_traits(&environment, identity).await;
-        let response = self
-            .evaluate_identity(
-                keys,
-                environment_key,
-                &identity.identifier,
-                &traits.traits,
-                &traits.system_traits,
-            )
-            .await?;
-        identity_store.save_traits(&environment, identity, keys.key_type(environment_key));
-        Ok(response)
+        let traits = identity_store
+            .sync_traits(&environment, identity, keys.key_type(environment_key))
+            .await;
+        self.evaluate_identity(
+            keys,
+            environment_key,
+            &identity.identifier,
+            &traits.traits,
+            &traits.system_traits,
+        )
+        .await
     }
 
     async fn evaluate_identity(

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, PartialEq)]
-struct SaveCall {
+struct SyncCall {
     environment_api_key: Value,
     identifier: String,
     key_type: EnvironmentKeyType,
@@ -20,7 +20,7 @@ struct SaveCall {
 
 struct RecordingIdentityStore {
     traits: IdentityTraits,
-    save_calls: Mutex<Vec<SaveCall>>,
+    sync_calls: Mutex<Vec<SyncCall>>,
 }
 
 impl RecordingIdentityStore {
@@ -30,32 +30,25 @@ impl RecordingIdentityStore {
                 traits,
                 system_traits,
             },
-            save_calls: Mutex::new(Vec::new()),
+            sync_calls: Mutex::new(Vec::new()),
         }
     }
 }
 
 #[async_trait]
 impl IdentityStore for RecordingIdentityStore {
-    async fn load_traits(
-        &self,
-        _environment: &Value,
-        _identity: &IdentityWithTraits,
-    ) -> IdentityTraits {
-        self.traits.clone()
-    }
-
-    fn save_traits(
+    async fn sync_traits(
         &self,
         environment: &Value,
         identity: &IdentityWithTraits,
         key_type: EnvironmentKeyType,
-    ) {
-        self.save_calls.lock().unwrap().push(SaveCall {
+    ) -> IdentityTraits {
+        self.sync_calls.lock().unwrap().push(SyncCall {
             environment_api_key: environment["api_key"].clone(),
             identifier: identity.identifier.clone(),
             key_type,
         });
+        self.traits.clone()
     }
 }
 
@@ -67,17 +60,19 @@ fn trait_model(trait_key: &str, trait_value: &str) -> TraitModel {
     }
 }
 
-async fn setup_test_server(identity_store: Option<Arc<dyn IdentityStore>>) -> TestServer {
-    let settings = AppSettings {
+fn test_settings() -> AppSettings {
+    AppSettings {
         environment_key_pairs: vec![EnvironmentKeyPair {
             server_side_key: environment_1_server_key(),
             client_side_key: environment_1_api_key(),
         }],
         api_url: "http://test".to_string(),
         ..AppSettings::new()
-    };
+    }
+}
 
-    let (app, state) = create_router(settings, identity_store);
+async fn setup_test_server(identity_store: Option<Arc<dyn IdentityStore>>) -> TestServer {
+    let (app, state) = create_router(test_settings(), identity_store);
 
     state
         .environments
@@ -185,7 +180,7 @@ async fn test_post_identities_with_store_returns_traits_not_request_or_system_tr
 #[case::client_key(environment_1_api_key(), EnvironmentKeyType::Client)]
 #[case::server_key(environment_1_server_key(), EnvironmentKeyType::Server)]
 #[tokio::test]
-async fn test_post_identities_with_store_saves_traits_once_with_key_type(
+async fn test_post_identities_with_store_syncs_traits_once_with_key_type(
     #[case] environment_key: String,
     #[case] expected_key_type: EnvironmentKeyType,
 ) {
@@ -198,11 +193,60 @@ async fn test_post_identities_with_store_saves_traits_once_with_key_type(
 
     // Then
     assert_eq!(
-        *identity_store.save_calls.lock().unwrap(),
-        vec![SaveCall {
+        *identity_store.sync_calls.lock().unwrap(),
+        vec![SyncCall {
             environment_api_key: json!(environment_1_api_key()),
             identifier: "identity_1".to_string(),
             key_type: expected_key_type,
         }]
     );
+}
+
+#[rstest]
+#[case::client_key(environment_1_api_key(), EnvironmentKeyType::Client)]
+#[case::server_key(environment_1_server_key(), EnvironmentKeyType::Server)]
+#[tokio::test]
+async fn test_get_identities_with_store_syncs_traits_once_with_key_type(
+    #[case] environment_key: String,
+    #[case] expected_key_type: EnvironmentKeyType,
+) {
+    // Given
+    let identity_store = Arc::new(RecordingIdentityStore::new(Vec::new(), Vec::new()));
+    let server = setup_test_server(Some(identity_store.clone())).await;
+
+    // When
+    let response = server
+        .get("/api/v1/identities/?identifier=identity_1")
+        .add_header("X-Environment-Key", environment_key)
+        .await;
+
+    // Then
+    response.assert_status_ok();
+    assert_eq!(
+        *identity_store.sync_calls.lock().unwrap(),
+        vec![SyncCall {
+            environment_api_key: json!(environment_1_api_key()),
+            identifier: "identity_1".to_string(),
+            key_type: expected_key_type,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn test_post_identities_with_store_returns_503_without_syncing_when_environment_not_loaded() {
+    // Given
+    let identity_store = Arc::new(RecordingIdentityStore::new(Vec::new(), Vec::new()));
+    let (app, _) = create_router(test_settings(), Some(identity_store.clone()));
+    let server = TestServer::new(app).unwrap();
+
+    // When
+    let response = server
+        .post("/api/v1/identities/")
+        .add_header("X-Environment-Key", environment_1_api_key())
+        .json(&json!({"identifier": "identity_1", "traits": []}))
+        .await;
+
+    // Then
+    response.assert_status(axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    assert!(identity_store.sync_calls.lock().unwrap().is_empty());
 }
