@@ -223,7 +223,7 @@ fn read_config_file(path: &str) -> Result<Option<Value>> {
     })
 }
 
-fn json_str_or_native<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+pub fn json_str_or_native<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: DeserializeOwned,
@@ -236,9 +236,9 @@ where
 
 fn apply_env_overrides(
     mut config: Value,
+    setting_names: &[String],
     env_vars: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Value> {
-    let defaults = serde_json::to_value(AppSettings::default())?;
     let Value::Object(fields) = &mut config else {
         return Err(EdgeProxyError::ConfigurationError(
             "Config file must contain a JSON object".to_string(),
@@ -248,7 +248,7 @@ fn apply_env_overrides(
     for (name, raw) in env_vars {
         let key = name.to_lowercase();
         // Compose passes `VAR: ${VAR}` through as empty when unset on the host
-        if raw.is_empty() || defaults.get(&key).is_none() {
+        if raw.is_empty() || !setting_names.contains(&key) {
             continue;
         }
         fields.insert(key, Value::String(raw));
@@ -257,7 +257,18 @@ fn apply_env_overrides(
     Ok(config)
 }
 
-pub fn get_settings() -> Result<AppSettings> {
+pub struct LoadedConfig {
+    pub config: Value,
+    pub missing_config_file_path: Option<String>,
+}
+
+fn app_setting_names() -> Result<Vec<String>> {
+    let defaults = serde_json::to_value(AppSettings::default())?;
+    let names = defaults.as_object().into_iter().flat_map(Map::keys);
+    Ok(names.cloned().collect())
+}
+
+pub fn load_config(downstream_setting_names: &[&str]) -> Result<LoadedConfig> {
     let config_file_path =
         std::env::var("CONFIG_PATH").unwrap_or_else(|_| "./config.json".to_string());
 
@@ -267,12 +278,22 @@ pub fn get_settings() -> Result<AppSettings> {
         None => (Value::Object(Map::new()), Some(config_file_path)),
     };
 
+    let mut setting_names = app_setting_names()?;
+    setting_names.extend(downstream_setting_names.iter().map(|name| name.to_string()));
     // vars() panics on non-UTF-8 entries, even ones unrelated to the proxy
     let string_env_vars = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    let config = apply_env_overrides(file_config, string_env_vars)?;
-    let mut settings = AppSettings::from_value(config)?;
-    settings.missing_config_file_path = missing_config_file_path;
+    let config = apply_env_overrides(file_config, &setting_names, string_env_vars)?;
+    Ok(LoadedConfig {
+        config,
+        missing_config_file_path,
+    })
+}
+
+pub fn get_settings() -> Result<AppSettings> {
+    let loaded = load_config(&[])?;
+    let mut settings = AppSettings::from_value(loaded.config)?;
+    settings.missing_config_file_path = loaded.missing_config_file_path;
     Ok(settings)
 }
 
@@ -332,6 +353,20 @@ mod tests {
         assert!(config.is_none());
     }
 
+    #[test]
+    fn test_env_overrides_apply_to_the_named_settings() {
+        // Given
+        let setting_names = ["identity_db".to_string()];
+        let vars = [("IDENTITY_DB", "{}"), ("API_URL", "https://example.com")];
+
+        // When
+        let config =
+            apply_env_overrides(serde_json::json!({}), &setting_names, env(&vars)).unwrap();
+
+        // Then
+        assert_eq!(config, serde_json::json!({"identity_db": "{}"}));
+    }
+
     fn env(vars: &[(&str, &str)]) -> Vec<(String, String)> {
         vars.iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
@@ -339,7 +374,8 @@ mod tests {
     }
 
     fn settings_from(config: Value, vars: &[(&str, &str)]) -> Result<AppSettings> {
-        AppSettings::from_value(apply_env_overrides(config, env(vars))?)
+        let setting_names = app_setting_names()?;
+        AppSettings::from_value(apply_env_overrides(config, &setting_names, env(vars))?)
     }
 
     #[test]
@@ -524,7 +560,9 @@ mod tests {
         let vars = [("PATH", "/usr/bin"), ("HOME", "not json")];
 
         // When
-        let config = apply_env_overrides(serde_json::json!({}), env(&vars)).unwrap();
+        let setting_names = app_setting_names().unwrap();
+        let config =
+            apply_env_overrides(serde_json::json!({}), &setting_names, env(&vars)).unwrap();
 
         // Then
         assert_eq!(config, serde_json::json!({}));
