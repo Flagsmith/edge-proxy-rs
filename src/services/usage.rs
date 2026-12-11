@@ -94,18 +94,21 @@ impl UsageProcessor {
             // resend it forever.
             Ok(response) if response.status().is_client_error() => {
                 error!(
-                    "Usage report rejected with {}: dropping {} rows",
-                    response.status(),
-                    batch.rows.len()
+                    status = %response.status(),
+                    dropped_rows = batch.rows.len(),
+                    "Usage report rejected"
                 );
                 Outcome::Rejected
             }
             Ok(response) => {
-                error!("Failed to report usage: {}", response.status());
+                error!(
+                    status = %response.status(),
+                    "Failed to report usage: unexpected status"
+                );
                 Outcome::Failed
             }
             Err(e) => {
-                error!("Failed to report usage: {}", e);
+                error!(error = %e, "Failed to report usage: request failed");
                 Outcome::Failed
             }
         }

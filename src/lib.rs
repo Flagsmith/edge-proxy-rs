@@ -12,4 +12,4 @@ pub mod services;
 pub mod state;
 pub mod usage;
 
-pub use server::run;
+pub use server::{Server, run};

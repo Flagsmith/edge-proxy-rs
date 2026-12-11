@@ -1,10 +1,12 @@
 use crate::config::AppSettings;
-use crate::config::logging::setup_logging;
+use crate::config::logging::subscriber;
 use crate::identities::IdentityStore;
 use crate::routes::create_router;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use tracing::{info, warn};
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{Layer, Registry};
 
 const DEFAULT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
 
@@ -12,8 +14,71 @@ pub async fn run(
     settings: AppSettings,
     identity_store: Option<Arc<dyn IdentityStore>>,
 ) -> anyhow::Result<()> {
-    setup_logging(&settings.logging);
+    Server {
+        settings,
+        identity_store,
+        log_layers: Vec::new(),
+    }
+    .run()
+    .await
+}
 
+/// [`run`] with optional extras.
+///
+/// ```no_run
+/// # use edge_proxy::{config::AppSettings, identities::IdentityStore};
+/// # use std::sync::Arc;
+/// use tracing_subscriber::{Layer, filter::LevelFilter, fmt};
+///
+/// # async fn example(settings: AppSettings, store: Arc<dyn IdentityStore>) -> anyhow::Result<()> {
+/// let errors_to_stderr = fmt::layer()
+///     .with_writer(std::io::stderr)
+///     .with_filter(LevelFilter::ERROR);
+/// edge_proxy::Server::new(settings)
+///     .identity_store(store)
+///     .log_layer(errors_to_stderr)
+///     .run()
+///     .await
+/// # }
+/// ```
+pub struct Server {
+    settings: AppSettings,
+    identity_store: Option<Arc<dyn IdentityStore>>,
+    log_layers: Vec<Box<dyn Layer<Registry> + Send + Sync>>,
+}
+
+impl Server {
+    pub fn new(settings: AppSettings) -> Self {
+        Self {
+            settings,
+            identity_store: None,
+            log_layers: Vec::new(),
+        }
+    }
+
+    pub fn identity_store(mut self, store: Arc<dyn IdentityStore>) -> Self {
+        self.identity_store = Some(store);
+        self
+    }
+
+    /// `layer` sees every log event, whatever the log level settings say.
+    /// Give it its own filter, or debug logging is turned on process-wide.
+    pub fn log_layer(mut self, layer: impl Layer<Registry> + Send + Sync + 'static) -> Self {
+        self.log_layers.push(layer.boxed());
+        self
+    }
+
+    /// Installs the global logger, then serves.
+    pub async fn run(self) -> anyhow::Result<()> {
+        subscriber(&self.settings.logging, self.log_layers).init();
+        serve(self.settings, self.identity_store).await
+    }
+}
+
+async fn serve(
+    settings: AppSettings,
+    identity_store: Option<Arc<dyn IdentityStore>>,
+) -> anyhow::Result<()> {
     if let Some(path) = &settings.missing_config_file_path {
         info!("Configuration file at {} not found", path);
     }

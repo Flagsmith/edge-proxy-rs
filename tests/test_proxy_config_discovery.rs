@@ -2,6 +2,7 @@ use edge_proxy::config::settings::{AppSettings, EnvironmentKeyPair};
 use edge_proxy::error::EdgeProxyError;
 use edge_proxy::services::EnvironmentService;
 use serde_json::{Value, json};
+use tracing_test::traced_test;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -182,6 +183,7 @@ async fn test_static_environment_absent_from_proxy_config_is_never_removed() {
 }
 
 #[tokio::test]
+#[traced_test]
 async fn test_proxy_config_fetch_failure_removes_nothing() {
     // Given a served environment and a proxy config endpoint that starts
     // failing
@@ -206,6 +208,9 @@ async fn test_proxy_config_fetch_failure_removes_nothing() {
 
     // Then the failure is reported but nothing is removed
     assert!(!all_success);
+    assert!(logs_contain("Failed to fetch proxy config"));
+    assert!(logs_contain("error=HTTP request failed"));
+    assert!(logs_contain("500 Internal Server Error"));
     assert!(service.get_environment(CLIENT_KEY).await.is_ok());
     assert!(service.get_environment(SERVER_KEY).await.is_ok());
 }

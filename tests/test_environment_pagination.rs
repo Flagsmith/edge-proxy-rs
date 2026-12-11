@@ -266,6 +266,28 @@ async fn test_fetch_environment_warns_when_exceeds_poll_interval() {
     assert!(logs_contain("poll_frequency_seconds=1"));
 }
 
+#[tokio::test]
+#[traced_test]
+async fn test_failed_environment_fetch_logs_the_client_key_and_cause() {
+    // Given an environment whose document endpoint fails
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/environment-document/"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&mock)
+        .await;
+    let api_url = format!("{}/api/v1", mock.uri());
+    let service = EnvironmentService::new(settings_for(&api_url, 60));
+
+    // When the caches refresh
+    assert!(!service.refresh_environment_caches().await);
+
+    // Then the error names the environment and the cause
+    assert!(logs_contain("Failed to fetch environment"));
+    assert!(logs_contain(&format!("client_key={CLIENT_KEY}")));
+    assert!(logs_contain("500 Internal Server Error"));
+}
+
 // ---- Test helpers below ------------------------------------------------------
 
 fn query_param_absent(name: &'static str) -> impl wiremock::Match {

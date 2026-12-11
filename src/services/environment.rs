@@ -79,8 +79,9 @@ impl EnvironmentService {
                 }
                 Err(e) => {
                     error!(
-                        "Failed to fetch environment for key {}: {}",
-                        keys.client_key, e
+                        client_key = %keys.client_key,
+                        error = %e,
+                        "Failed to fetch environment"
                     );
                     all_success = false;
                 }
@@ -118,7 +119,7 @@ impl EnvironmentService {
         let config = match self.fetch_proxy_config(proxy_key).await {
             Ok(config) => config,
             Err(e) => {
-                error!("Failed to fetch proxy config: {}", e);
+                error!(error = %e, "Failed to fetch proxy config");
                 return false;
             }
         };
