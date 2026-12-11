@@ -5,6 +5,7 @@ use edge_proxy::routes::create_router;
 use edge_proxy::services::{EnvironmentService, UsageProcessor};
 use edge_proxy::usage::Resource;
 use serde_json::{Value, json};
+use tracing_test::traced_test;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -253,6 +254,7 @@ async fn test_failed_requests_are_not_counted() {
 }
 
 #[tokio::test]
+#[traced_test]
 async fn test_failed_flush_retries_the_same_batch_before_new_counts() {
     // Given a served request and a usage endpoint that fails once
     let mock_server = MockServer::start().await;
@@ -269,6 +271,8 @@ async fn test_failed_flush_retries_the_same_batch_before_new_counts() {
     // When the first flush fails, another request is served, and two
     // more flushes run
     assert!(!usage.flush().await);
+    assert!(logs_contain("Failed to report usage: server error"));
+    assert!(logs_contain("status=500 Internal Server Error"));
     usage.track(CLIENT_KEY, Resource::Flags);
     assert!(usage.flush().await);
     assert!(usage.flush().await);
@@ -312,6 +316,7 @@ async fn test_flush_without_proxy_key_is_inert() {
 }
 
 #[tokio::test]
+#[traced_test]
 async fn test_rejected_flush_drops_the_batch_instead_of_retrying_it() {
     // Given a served request and a usage endpoint that rejects the batch
     let mock_server = MockServer::start().await;
@@ -326,11 +331,29 @@ async fn test_rejected_flush_drops_the_batch_instead_of_retrying_it() {
 
     // When the flush is rejected
     assert!(!usage.flush().await);
+    assert!(logs_contain("Usage report rejected"));
+    assert!(logs_contain("status=400 Bad Request"));
+    assert!(logs_contain("dropped_rows=1"));
 
     // Then the rows are dropped, not resent forever: the next flush has
     // nothing to send
     assert!(usage.flush().await);
     assert_eq!(requests_to(&mock_server, "/proxy/usage/").await.len(), 1);
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_unreachable_usage_endpoint_fails_the_flush_and_logs_the_cause() {
+    // Given a counted request and nothing listening for usage reports
+    let usage = UsageProcessor::new(&settings("http://127.0.0.1:1", Some(PROXY_KEY), vec![]));
+    usage.track(CLIENT_KEY, Resource::Flags);
+
+    // When the flush cannot reach the endpoint
+    assert!(!usage.flush().await);
+
+    // Then the request error is logged with the URL it tried
+    assert!(logs_contain("Failed to report usage: request failed"));
+    assert!(logs_contain("http://127.0.0.1:1/proxy/usage/"));
 }
 
 #[tokio::test]

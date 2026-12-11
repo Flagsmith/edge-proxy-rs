@@ -1,5 +1,4 @@
 use crate::config::AppSettings;
-use crate::config::logging::setup_logging;
 use crate::identities::IdentityStore;
 use crate::routes::create_router;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -8,12 +7,12 @@ use tracing::{info, warn};
 
 const DEFAULT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
 
+/// Logs nothing until the caller installs a logger, for example with
+/// [`crate::config::logging::setup_logging`].
 pub async fn run(
     settings: AppSettings,
     identity_store: Option<Arc<dyn IdentityStore>>,
 ) -> anyhow::Result<()> {
-    setup_logging(&settings.logging);
-
     if let Some(path) = &settings.missing_config_file_path {
         info!("Configuration file at {} not found", path);
     }
