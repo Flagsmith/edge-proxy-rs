@@ -103,7 +103,7 @@ impl UsageProcessor {
             Ok(response) => {
                 error!(
                     status = %response.status(),
-                    "Failed to report usage: server error"
+                    "Failed to report usage: unexpected status"
                 );
                 Outcome::Failed
             }

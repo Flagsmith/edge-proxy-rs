@@ -9,7 +9,15 @@ pub fn setup_logging(settings: &LoggingSettings) {
 /// The log level settings filter only the log output, not `layers`.
 pub(crate) fn subscriber(
     settings: &LoggingSettings,
+    layers: Vec<Box<dyn Layer<Registry> + Send + Sync>>,
+) -> impl Subscriber + Send + Sync + use<> {
+    subscriber_with_rust_log(settings, layers, std::env::var("RUST_LOG").ok().as_deref())
+}
+
+fn subscriber_with_rust_log(
+    settings: &LoggingSettings,
     mut layers: Vec<Box<dyn Layer<Registry> + Send + Sync>>,
+    rust_log: Option<&str>,
 ) -> impl Subscriber + Send + Sync + use<> {
     let log_level = match settings.log_level.to_uppercase().as_str() {
         "CRITICAL" | "ERROR" => Level::ERROR,
@@ -20,8 +28,9 @@ pub(crate) fn subscriber(
         _ => Level::INFO,
     };
 
-    let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_level.as_str()));
+    let env_filter = rust_log
+        .and_then(|directives| EnvFilter::try_new(directives).ok())
+        .unwrap_or_else(|| EnvFilter::new(log_level.as_str()));
 
     let fmt_layer = match settings.log_format.as_str() {
         "json" => fmt::layer().json().with_filter(env_filter).boxed(),
@@ -82,7 +91,8 @@ mod tests {
     fn test_extra_layer_receives_events_below_the_log_level() {
         // Given a log level that hides warnings from the log output
         let recorder = MessageRecorder::default();
-        let subscriber = subscriber(&settings("error"), vec![recorder.clone().boxed()]);
+        let subscriber =
+            subscriber_with_rust_log(&settings("error"), vec![recorder.clone().boxed()], None);
 
         // When a warning is logged
         tracing::subscriber::with_default(subscriber, || warn!("Something looks off"));
@@ -100,7 +110,7 @@ mod tests {
         #[case] layers: Vec<Box<dyn Layer<Registry> + Send + Sync>>,
     ) {
         // Given the log level is info
-        let subscriber = subscriber(&settings("info"), layers);
+        let subscriber = subscriber_with_rust_log(&settings("info"), layers, None);
 
         // Then nothing below info, such as a debug span, is switched on
         assert_eq!(subscriber.max_level_hint(), Some(LevelFilter::INFO));

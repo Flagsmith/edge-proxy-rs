@@ -271,7 +271,7 @@ async fn test_failed_flush_retries_the_same_batch_before_new_counts() {
     // When the first flush fails, another request is served, and two
     // more flushes run
     assert!(!usage.flush().await);
-    assert!(logs_contain("Failed to report usage: server error"));
+    assert!(logs_contain("Failed to report usage: unexpected status"));
     assert!(logs_contain("status=500 Internal Server Error"));
     usage.track(CLIENT_KEY, Resource::Flags);
     assert!(usage.flush().await);
@@ -345,7 +345,11 @@ async fn test_rejected_flush_drops_the_batch_instead_of_retrying_it() {
 #[traced_test]
 async fn test_unreachable_usage_endpoint_fails_the_flush_and_logs_the_cause() {
     // Given a counted request and nothing listening for usage reports
-    let usage = UsageProcessor::new(&settings("http://127.0.0.1:1", Some(PROXY_KEY), vec![]));
+    let api_url = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    };
+    let usage = UsageProcessor::new(&settings(&api_url, Some(PROXY_KEY), vec![]));
     usage.track(CLIENT_KEY, Resource::Flags);
 
     // When the flush cannot reach the endpoint
@@ -353,7 +357,7 @@ async fn test_unreachable_usage_endpoint_fails_the_flush_and_logs_the_cause() {
 
     // Then the request error is logged with the URL it tried
     assert!(logs_contain("Failed to report usage: request failed"));
-    assert!(logs_contain("http://127.0.0.1:1/proxy/usage/"));
+    assert!(logs_contain(&format!("{api_url}/proxy/usage/")));
 }
 
 #[tokio::test]
