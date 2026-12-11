@@ -176,8 +176,6 @@ impl EnvironmentService {
             .ok_or_else(|| EdgeProxyError::FlagsmithUnknownKey(environment_key.to_string()))
     }
 
-    /// Moves to the next server-side key only when upstream rejects one
-    /// (401/403), so a key revoked mid-rotation does not stop polling.
     async fn fetch_environment(&self, keys: &EnvironmentKeys) -> Result<serde_json::Value> {
         let if_modified_since = self
             .cache
