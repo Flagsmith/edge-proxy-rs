@@ -2,10 +2,8 @@ use super::settings::LoggingSettings;
 use tracing::Level;
 use tracing_subscriber::{EnvFilter, Layer, Registry, fmt, prelude::*};
 
-/// Installs the global logger. The log level settings filter only the log
-/// output, so `extra_layer` sees every event and must filter for itself.
-/// Pass `None::<Identity>` when there is none: a bare `Identity` asks for
-/// every level, which turns on debug spans the log output then discards.
+/// `extra_layer` is not filtered by the log level settings. Pass
+/// `None::<Identity>` when there is none.
 pub fn setup_logging<L>(settings: &LoggingSettings, extra_layer: L)
 where
     L: Layer<Registry> + Send + Sync + 'static,
