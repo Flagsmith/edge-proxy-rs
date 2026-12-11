@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.6.0](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.5.0...v0.6.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* callers of run() must call setup_logging themselves, or nothing is logged. setup_logging takes a second argument.
+* IdentityStore now has a single sync_traits method that takes the environment key type and returns the identity's traits.
+
+### Features
+
+* expose the config loader to applications built on the crate ([#49](https://github.com/Flagsmith/edge-proxy-rs/issues/49)) ([c4005b6](https://github.com/Flagsmith/edge-proxy-rs/commit/c4005b60575f78004adce6e90a3092878f5ebee5))
+* let applications built on the crate add a log layer ([#52](https://github.com/Flagsmith/edge-proxy-rs/issues/52)) ([5f3cdd6](https://github.com/Flagsmith/edge-proxy-rs/commit/5f3cdd68b03a41d8b04ad4f2a537ae7ea1038c0d))
+* replace load_traits and save_traits with sync_traits ([#48](https://github.com/Flagsmith/edge-proxy-rs/issues/48)) ([28a2974](https://github.com/Flagsmith/edge-proxy-rs/commit/28a29740645643c0f05258beacc76ae48b07ccf3))
+
+
+### Bug Fixes
+
+* authenticate every server-side key sharing a client-side key ([#53](https://github.com/Flagsmith/edge-proxy-rs/issues/53)) ([ea57fd0](https://github.com/Flagsmith/edge-proxy-rs/commit/ea57fd0a2b0d5d5e220e72272ab4be3591d974aa))
+
+
+### CI
+
+* bump minor for breaking changes before 1.0 ([#54](https://github.com/Flagsmith/edge-proxy-rs/issues/54)) ([47d4672](https://github.com/Flagsmith/edge-proxy-rs/commit/47d467266ffcfa10b7980f01e159644aeba36bd5))
+
+
+### Dependency Updates
+
+* Update Rust crate serde_json to v1.0.157 [SECURITY] ([#50](https://github.com/Flagsmith/edge-proxy-rs/issues/50)) ([b771e64](https://github.com/Flagsmith/edge-proxy-rs/commit/b771e640aef9e58baf98978d41aeb4571785f137))
+
 ## [0.5.0](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.4.0...v0.5.0) (2026-12-04)
 
 
