@@ -72,19 +72,35 @@ pub struct EnvironmentIndex {
 impl EnvironmentIndex {
     pub fn from_settings(pairs: &[EnvironmentKeyPair]) -> Self {
         let mut index = Self::default();
+        let mut environments: Vec<EnvironmentKeys> = Vec::new();
+
         for pair in pairs {
             index.protected.insert(pair.client_side_key.clone());
             index.protected.insert(pair.server_side_key.clone());
+
+            let server_key = ServerKey {
+                key: pair.server_side_key.clone(),
+                active: true,
+                expires_at: None,
+            };
+            match environments
+                .iter_mut()
+                .find(|keys| keys.client_key == pair.client_side_key)
+            {
+                Some(keys) => {
+                    if !keys.server_keys.contains(&server_key) {
+                        keys.server_keys.push(server_key);
+                    }
+                }
+                None => environments.push(EnvironmentKeys {
+                    client_key: pair.client_side_key.clone(),
+                    server_keys: vec![server_key],
+                }),
+            }
         }
-        for pair in pairs {
-            index.insert(EnvironmentKeys {
-                client_key: pair.client_side_key.clone(),
-                server_keys: vec![ServerKey {
-                    key: pair.server_side_key.clone(),
-                    active: true,
-                    expires_at: None,
-                }],
-            });
+
+        for keys in environments {
+            index.insert(keys);
         }
         index
     }
@@ -239,6 +255,46 @@ mod tests {
         assert!(Arc::ptr_eq(&by_client, &by_server));
         assert_eq!(by_client.client_key, "client_a");
         assert!(by_client.valid_server_key().is_some());
+    }
+
+    #[test]
+    fn from_settings_groups_pairs_sharing_a_client_key() {
+        // Given a rotation configured as two pairs, old key first
+        let index = EnvironmentIndex::from_settings(&[
+            pair("client_a", "ser.old"),
+            pair("client_a", "ser.new"),
+        ]);
+
+        // When
+        let by_old = index.resolve("ser.old").unwrap();
+        let by_new = index.resolve("ser.new").unwrap();
+
+        // Then both keys authenticate for the one environment
+        assert!(Arc::ptr_eq(&by_old, &by_new));
+        assert!(Arc::ptr_eq(&by_old, &index.resolve("client_a").unwrap()));
+        assert_eq!(index.snapshot().len(), 1);
+        let configured: Vec<&str> = by_old
+            .server_keys
+            .iter()
+            .map(|server_key| server_key.key.as_str())
+            .collect();
+        assert_eq!(configured, vec!["ser.old", "ser.new"]);
+    }
+
+    #[test]
+    fn from_settings_keeps_one_server_key_for_a_duplicated_pair() {
+        // Given the same pair listed twice
+        let index = EnvironmentIndex::from_settings(&[
+            pair("client_a", "ser.a"),
+            pair("client_a", "ser.a"),
+        ]);
+
+        // When
+        let keys = index.resolve("ser.a").unwrap();
+
+        // Then
+        assert_eq!(keys.server_keys, vec![server_key("ser.a")]);
+        assert_eq!(index.snapshot().len(), 1);
     }
 
     #[test]
