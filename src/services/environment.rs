@@ -176,14 +176,9 @@ impl EnvironmentService {
             .ok_or_else(|| EdgeProxyError::FlagsmithUnknownKey(environment_key.to_string()))
     }
 
+    /// Moves to the next server-side key only when upstream rejects one
+    /// (401/403), so a key revoked mid-rotation does not stop polling.
     async fn fetch_environment(&self, keys: &EnvironmentKeys) -> Result<serde_json::Value> {
-        let server_key = keys.valid_server_key().ok_or_else(|| {
-            EdgeProxyError::ServiceUnavailable(format!(
-                "no active server-side key for environment {}",
-                keys.client_key
-            ))
-        })?;
-
         let if_modified_since = self
             .cache
             .get_environment(&keys.client_key)
@@ -191,21 +186,48 @@ impl EnvironmentService {
             .as_deref()
             .and_then(compute_if_modified_since);
 
-        match self
-            .fetch_document(&server_key.key, if_modified_since)
-            .await?
-        {
-            Some(document) => Ok(document),
-            // 304: upstream confirmed the cached copy is current.
-            None => self
-                .cache
-                .get_environment(&keys.client_key)
+        let mut rejection = None;
+
+        for server_key in keys.server_keys.iter().filter(|key| key.is_valid()) {
+            let fetched = match self
+                .fetch_document(&server_key.key, if_modified_since.clone())
                 .await
-                .map(|arc| (*arc).clone())
-                .ok_or_else(|| {
-                    EdgeProxyError::ServiceUnavailable("Cache inconsistency".to_string())
-                }),
+            {
+                Ok(fetched) => fetched,
+                Err(error) if is_key_rejection(&error) => {
+                    rejection = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+
+            if rejection.is_some() {
+                warn!(
+                    environment_key = %keys.client_key,
+                    "upstream rejected a configured server-side key; fetched with a later one"
+                );
+            }
+
+            return match fetched {
+                Some(document) => Ok(document),
+                // 304: upstream confirmed the cached copy is current.
+                None => self
+                    .cache
+                    .get_environment(&keys.client_key)
+                    .await
+                    .map(|arc| (*arc).clone())
+                    .ok_or_else(|| {
+                        EdgeProxyError::ServiceUnavailable("Cache inconsistency".to_string())
+                    }),
+            };
         }
+
+        Err(rejection.unwrap_or_else(|| {
+            EdgeProxyError::ServiceUnavailable(format!(
+                "no active server-side key for environment {}",
+                keys.client_key
+            ))
+        }))
     }
 
     /// Fetch the (paginated) environment document authenticated by
@@ -473,6 +495,16 @@ impl EnvironmentService {
             self.refresh_environment_caches().await;
         }
     }
+}
+
+fn is_key_rejection(error: &EdgeProxyError) -> bool {
+    let EdgeProxyError::HttpError(error) = error else {
+        return false;
+    };
+    matches!(
+        error.status(),
+        Some(reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN)
+    )
 }
 
 /// Format the cached document's `updated_at` as an RFC 2822 `If-Modified-Since`
