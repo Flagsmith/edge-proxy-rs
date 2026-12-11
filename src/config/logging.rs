@@ -6,7 +6,6 @@ pub fn setup_logging(settings: &LoggingSettings) {
     subscriber(settings, Vec::new()).init();
 }
 
-/// The log level settings filter only the log output, not `layers`.
 pub(crate) fn subscriber(
     settings: &LoggingSettings,
     layers: Vec<Box<dyn Layer<Registry> + Send + Sync>>,
