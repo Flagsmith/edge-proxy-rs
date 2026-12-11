@@ -289,8 +289,10 @@ mod tests {
             pair("client_a", "ser.a"),
         ]);
 
-        // Then
+        // When
         let keys = index.resolve("ser.a").unwrap();
+
+        // Then
         assert_eq!(keys.server_keys, vec![server_key("ser.a")]);
         assert_eq!(index.snapshot().len(), 1);
     }
