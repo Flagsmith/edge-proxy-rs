@@ -5,6 +5,7 @@ pub mod health;
 pub mod identities;
 
 use crate::config::AppSettings;
+use crate::environments::EnvironmentSource;
 use crate::identities::IdentityStore;
 use crate::middleware::{cors, usage};
 use crate::services::{EnvironmentService, UsageProcessor};
@@ -21,19 +22,40 @@ pub(crate) const FLAGS_PATH: &str = "/api/v1/flags";
 pub(crate) const IDENTITIES_PATH: &str = "/api/v1/identities";
 pub(crate) const ENVIRONMENT_DOCUMENT_PATH: &str = "/api/v1/environment-document";
 
+#[derive(Default)]
+pub(crate) struct Hooks {
+    pub(crate) identity_store: Option<Arc<dyn IdentityStore>>,
+    pub(crate) environment_source: Option<Arc<dyn EnvironmentSource>>,
+}
+
 pub fn create_router(
     settings: AppSettings,
     identity_store: Option<Arc<dyn IdentityStore>>,
 ) -> (Router, AppState) {
+    create_router_with_hooks(
+        settings,
+        Hooks {
+            identity_store,
+            ..Hooks::default()
+        },
+    )
+}
+
+// Every hook is applied here and nowhere else, so the server and the tests
+// run the same wiring.
+pub(crate) fn create_router_with_hooks(settings: AppSettings, hooks: Hooks) -> (Router, AppState) {
     let cors = cors::layer(&settings.allow_origins);
     let usage = Arc::new(UsageProcessor::new(&settings));
-    let environment_service = EnvironmentService::new(settings);
+    let mut environment_service = EnvironmentService::new(settings);
+    if let Some(identity_store) = hooks.identity_store {
+        environment_service = environment_service.with_identity_store(identity_store);
+    }
+    if let Some(environment_source) = hooks.environment_source {
+        environment_service = environment_service.with_environment_source(environment_source);
+    }
     let state = AppState {
         usage,
-        environments: Arc::new(match identity_store {
-            Some(identity_store) => environment_service.with_identity_store(identity_store),
-            None => environment_service,
-        }),
+        environments: Arc::new(environment_service),
     };
 
     let router = Router::new()
@@ -65,4 +87,50 @@ pub fn create_router(
     let app = Router::new().fallback_service(NormalizePath::trim_trailing_slash(router));
 
     (app, state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::environments::{EnvironmentKeys, ServerKey};
+    use async_trait::async_trait;
+    use wiremock::MockServer;
+
+    struct OneEnvironmentSource;
+
+    #[async_trait]
+    impl EnvironmentSource for OneEnvironmentSource {
+        async fn environments(&self) -> anyhow::Result<Vec<EnvironmentKeys>> {
+            Ok(vec![EnvironmentKeys {
+                client_key: "source_client_key".to_string(),
+                server_keys: vec![ServerKey {
+                    key: "ser.source_key".to_string(),
+                    active: true,
+                    expires_at: None,
+                }],
+            }])
+        }
+    }
+
+    #[tokio::test]
+    async fn router_with_an_environment_source_knows_its_environments() {
+        // Given
+        let mock_server = MockServer::start().await;
+        let settings = AppSettings {
+            // Keeps the document fetch off the real API
+            api_url: mock_server.uri(),
+            ..AppSettings::default()
+        };
+        let hooks = Hooks {
+            environment_source: Some(Arc::new(OneEnvironmentSource)),
+            ..Hooks::default()
+        };
+
+        // When
+        let (_router, state) = create_router_with_hooks(settings, hooks);
+        state.environments.refresh_environment_caches().await;
+
+        // Then
+        assert!(state.environments.resolve("source_client_key").is_some());
+    }
 }

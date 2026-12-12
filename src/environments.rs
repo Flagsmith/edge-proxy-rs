@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 
@@ -8,7 +9,7 @@ use crate::config::settings::EnvironmentKeyPair;
 use crate::identities::EnvironmentKeyType;
 
 /// A server-side (`ser.`) key together with the validity metadata the
-/// proxy config endpoint reports. Statically configured keys carry no
+/// environment source reports. Statically configured keys carry no
 /// metadata and are always valid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerKey {
@@ -45,6 +46,18 @@ impl EnvironmentKeys {
     pub fn valid_server_key(&self) -> Option<&ServerKey> {
         self.server_keys.iter().find(|key| key.is_valid())
     }
+}
+
+/// Tells the proxy which environments to serve. The proxy asks once per
+/// poll and serves these environments on top of the statically configured
+/// ones.
+#[async_trait]
+pub trait EnvironmentSource: Send + Sync {
+    /// An environment missing from the list stops being served, so return
+    /// an error when the full list is not known: on an error the proxy
+    /// keeps serving what it has. Keep each environment's server keys in a
+    /// stable order, because a reordered list counts as a change.
+    async fn environments(&self) -> anyhow::Result<Vec<EnvironmentKeys>>;
 }
 
 /// What a `sync_to` call did, for logging and cache invalidation.
@@ -107,7 +120,7 @@ impl EnvironmentIndex {
 
     /// Resolve a presented key — client- or server-side — to its
     /// environment's keys. A server-side key resolves only while it is
-    /// valid, so a deactivation delivered by the proxy config and an
+    /// valid, so a deactivation delivered by the environment source and an
     /// expiry passing between polls both take effect on the next request.
     pub fn resolve(&self, key: &str) -> Option<Arc<EnvironmentKeys>> {
         let keys = self.environment_keys_by_any_key.read().get(key).cloned()?;
@@ -157,7 +170,7 @@ impl EnvironmentIndex {
         Some(keys)
     }
 
-    /// Bring the index in line with `desired` (what the proxy config
+    /// Bring the index in line with `desired` (what the environment source
     /// reports). Statically configured environments are never overridden
     /// or removed, and a desired environment whose keys collide with a
     /// static environment's keys is skipped entirely. Safe against

@@ -22,18 +22,11 @@ fn settings(api_url: &str, proxy_key: Option<&str>, pairs: Vec<EnvironmentKeyPai
     }
 }
 
-fn config_body() -> Value {
-    json!([{
-        "id": 30,
-        "name": "Test Environment",
-        "client_side_key": CLIENT_KEY,
-        "server_side_keys": [
-            {"key": SERVER_KEY, "active": true, "expires_at": null}
-        ],
-        "updated_at": "2026-08-15T08:57:43.311081Z",
-        "project_id": 35,
-        "organisation_id": 82,
-    }])
+fn environment_key_pair(client_side_key: &str, server_side_key: &str) -> EnvironmentKeyPair {
+    EnvironmentKeyPair {
+        client_side_key: client_side_key.to_string(),
+        server_side_key: server_side_key.to_string(),
+    }
 }
 
 fn document_body() -> Value {
@@ -72,15 +65,6 @@ fn document_body() -> Value {
         ],
         "identity_overrides": [],
     })
-}
-
-async fn mount_config(mock_server: &MockServer) {
-    Mock::given(method("GET"))
-        .and(path("/proxy/config/"))
-        .and(header("X-Proxy-Key", PROXY_KEY))
-        .respond_with(ResponseTemplate::new(200).set_body_json(config_body()))
-        .mount(mock_server)
-        .await;
 }
 
 async fn mount_document(mock_server: &MockServer) {
@@ -122,12 +106,19 @@ fn usage_rows(request: &Request) -> Vec<Value> {
 
 #[tokio::test]
 async fn test_served_requests_flush_aggregated_usage() {
-    // Given a discovered environment served through the full router
+    // Given a statically configured environment served through the full
+    // router
     let mock_server = MockServer::start().await;
-    mount_config(&mock_server).await;
     mount_document(&mock_server).await;
     mount_usage(&mock_server, 204, None).await;
-    let (app, state) = create_router(settings(&mock_server.uri(), Some(PROXY_KEY), vec![]), None);
+    let (app, state) = create_router(
+        settings(
+            &mock_server.uri(),
+            Some(PROXY_KEY),
+            vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
+        ),
+        None,
+    );
     state.environments.refresh_environment_caches().await;
     let server = TestServer::new(app).unwrap();
 
@@ -181,9 +172,15 @@ async fn test_served_requests_flush_aggregated_usage() {
 async fn test_unresolved_keys_are_never_counted() {
     // Given a proxy serving one environment
     let mock_server = MockServer::start().await;
-    mount_config(&mock_server).await;
     mount_document(&mock_server).await;
-    let (app, state) = create_router(settings(&mock_server.uri(), Some(PROXY_KEY), vec![]), None);
+    let (app, state) = create_router(
+        settings(
+            &mock_server.uri(),
+            Some(PROXY_KEY),
+            vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
+        ),
+        None,
+    );
     state.environments.refresh_environment_caches().await;
     let server = TestServer::new(app).unwrap();
 
@@ -207,23 +204,6 @@ async fn test_unresolved_keys_are_never_counted() {
 async fn test_failed_requests_are_not_counted() {
     // Given one environment that serves and one whose document never loaded
     let mock_server = MockServer::start().await;
-    let mut environments = config_body();
-    environments.as_array_mut().unwrap().push(json!({
-        "id": 31,
-        "name": "Broken Environment",
-        "client_side_key": "broken_client",
-        "server_side_keys": [
-            {"key": "ser.broken_key", "active": true, "expires_at": null}
-        ],
-        "updated_at": "2026-08-15T08:57:43.311081Z",
-        "project_id": 35,
-        "organisation_id": 82,
-    }));
-    Mock::given(method("GET"))
-        .and(path("/proxy/config/"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(environments))
-        .mount(&mock_server)
-        .await;
     Mock::given(method("GET"))
         .and(path("/environment-document/"))
         .and(header("X-Environment-Key", "ser.broken_key"))
@@ -231,7 +211,17 @@ async fn test_failed_requests_are_not_counted() {
         .mount(&mock_server)
         .await;
     mount_document(&mock_server).await;
-    let (app, state) = create_router(settings(&mock_server.uri(), Some(PROXY_KEY), vec![]), None);
+    let (app, state) = create_router(
+        settings(
+            &mock_server.uri(),
+            Some(PROXY_KEY),
+            vec![
+                environment_key_pair(CLIENT_KEY, SERVER_KEY),
+                environment_key_pair("broken_client", "ser.broken_key"),
+            ],
+        ),
+        None,
+    );
     state.environments.refresh_environment_caches().await;
     let server = TestServer::new(app).unwrap();
 
@@ -258,11 +248,14 @@ async fn test_failed_requests_are_not_counted() {
 async fn test_failed_flush_retries_the_same_batch_before_new_counts() {
     // Given a served request and a usage endpoint that fails once
     let mock_server = MockServer::start().await;
-    mount_config(&mock_server).await;
     mount_document(&mock_server).await;
     mount_usage(&mock_server, 500, Some(1)).await;
     mount_usage(&mock_server, 204, None).await;
-    let config = settings(&mock_server.uri(), Some(PROXY_KEY), vec![]);
+    let config = settings(
+        &mock_server.uri(),
+        Some(PROXY_KEY),
+        vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
+    );
     let service = EnvironmentService::new(config.clone());
     let usage = UsageProcessor::new(&config);
     service.refresh_environment_caches().await;
@@ -320,10 +313,13 @@ async fn test_flush_without_proxy_key_is_inert() {
 async fn test_rejected_flush_drops_the_batch_instead_of_retrying_it() {
     // Given a served request and a usage endpoint that rejects the batch
     let mock_server = MockServer::start().await;
-    mount_config(&mock_server).await;
     mount_document(&mock_server).await;
     mount_usage(&mock_server, 400, None).await;
-    let config = settings(&mock_server.uri(), Some(PROXY_KEY), vec![]);
+    let config = settings(
+        &mock_server.uri(),
+        Some(PROXY_KEY),
+        vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
+    );
     let service = EnvironmentService::new(config.clone());
     let usage = UsageProcessor::new(&config);
     service.refresh_environment_caches().await;
@@ -363,30 +359,13 @@ async fn test_unreachable_usage_endpoint_fails_the_flush_and_logs_the_cause() {
 #[tokio::test]
 async fn test_flush_chunks_batches_to_the_server_cap() {
     // Given served requests for more environments than one batch may hold
-    let environments: Vec<Value> = (0..1001)
-        .map(|n| {
-            json!({
-                "id": n,
-                "name": format!("env {n}"),
-                "client_side_key": format!("client_{n}"),
-                "server_side_keys": [
-                    {"key": format!("ser.key_{n}"), "active": true, "expires_at": null}
-                ],
-                "updated_at": "2026-08-15T08:57:43.311081Z",
-                "project_id": 35,
-                "organisation_id": 82,
-            })
-        })
+    let pairs: Vec<EnvironmentKeyPair> = (0..1001)
+        .map(|n| environment_key_pair(&format!("client_{n}"), &format!("ser.key_{n}")))
         .collect();
     let mock_server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/proxy/config/"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(Value::Array(environments)))
-        .mount(&mock_server)
-        .await;
     mount_document(&mock_server).await;
     mount_usage(&mock_server, 204, None).await;
-    let config = settings(&mock_server.uri(), Some(PROXY_KEY), vec![]);
+    let config = settings(&mock_server.uri(), Some(PROXY_KEY), pairs);
     let service = EnvironmentService::new(config.clone());
     let usage = UsageProcessor::new(&config);
     service.refresh_environment_caches().await;
@@ -409,72 +388,21 @@ async fn test_flush_chunks_batches_to_the_server_cap() {
 }
 
 #[tokio::test]
-async fn test_static_environment_with_proxy_key_is_billed_like_a_discovered_one() {
-    // Given a proxy key, and a static environment alongside a discovered one
-    let mock_server = MockServer::start().await;
-    mount_config(&mock_server).await;
-    mount_document(&mock_server).await;
-    mount_usage(&mock_server, 204, None).await;
-    let config = settings(
-        &mock_server.uri(),
-        Some(PROXY_KEY),
-        vec![EnvironmentKeyPair {
-            client_side_key: "static_client".to_string(),
-            server_side_key: "ser.static_key".to_string(),
-        }],
-    );
-    let (app, state) = create_router(config, None);
-    state.environments.refresh_environment_caches().await;
-    let server = TestServer::new(app).unwrap();
-
-    // When both environments serve a request, and usage is flushed
-    server
-        .get("/api/v1/flags")
-        .add_header("X-Environment-Key", "static_client")
-        .await
-        .assert_status_ok();
-    server
-        .get("/api/v1/flags")
-        .add_header("X-Environment-Key", CLIENT_KEY)
-        .await
-        .assert_status_ok();
-    assert!(state.usage.flush().await);
-
-    // Then every document fetch carries the X-Proxy-Key header and both
-    // environments are reported
-    let fetches = requests_to(&mock_server, "/environment-document/").await;
-    assert!(!fetches.is_empty());
-    assert!(
-        fetches
-            .iter()
-            .all(|request| request.headers["X-Proxy-Key"] == PROXY_KEY)
-    );
-    let posts = requests_to(&mock_server, "/proxy/usage/").await;
-    assert_eq!(posts.len(), 1);
-    let mut rows = usage_rows(&posts[0]);
-    rows.sort_by_key(|row| row["client_side_key"].as_str().unwrap().to_string());
-    assert_eq!(
-        rows,
-        vec![
-            json!({"client_side_key": CLIENT_KEY, "resource": "flags", "count": 1}),
-            json!({"client_side_key": "static_client", "resource": "flags", "count": 1}),
-        ]
-    );
-}
-
-#[tokio::test]
 async fn test_document_fetch_sends_x_proxy_key_header() {
     // Given a document endpoint that only answers requests carrying the
     // X-Proxy-Key header
     let mock_server = MockServer::start().await;
-    mount_config(&mock_server).await;
     Mock::given(method("GET"))
         .and(path("/environment-document/"))
         .and(header("X-Proxy-Key", PROXY_KEY))
         .respond_with(ResponseTemplate::new(200).set_body_json(document_body()))
         .mount(&mock_server)
         .await;
-    let service = EnvironmentService::new(settings(&mock_server.uri(), Some(PROXY_KEY), vec![]));
+    let service = EnvironmentService::new(settings(
+        &mock_server.uri(),
+        Some(PROXY_KEY),
+        vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
+    ));
 
     // When / Then
     assert!(service.refresh_environment_caches().await);
