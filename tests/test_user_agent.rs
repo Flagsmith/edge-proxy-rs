@@ -1,10 +1,9 @@
-use edge_proxy::config::settings::AppSettings;
+use edge_proxy::config::settings::{AppSettings, EnvironmentKeyPair};
 use edge_proxy::services::EnvironmentService;
 use serde_json::{Value, json};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const PROXY_KEY: &str = "pk.test_user_agent_key";
 const CLIENT_KEY: &str = "user_agent_client_key";
 const SERVER_KEY: &str = "ser.user_agent_key";
 const EXPECTED_USER_AGENT: &str = concat!("flagsmith-edge-proxy/", env!("CARGO_PKG_VERSION"));
@@ -45,17 +44,6 @@ async fn test_requests_to_flagsmith_api_send_edge_proxy_user_agent() {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("GET"))
-        .and(path("/proxy/config/"))
-        .and(header("User-Agent", EXPECTED_USER_AGENT))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
-            "client_side_key": CLIENT_KEY,
-            "server_side_keys": [{"key": SERVER_KEY, "active": true, "expires_at": null}],
-        }])))
-        .expect(1)
-        .mount(&mock_server)
-        .await;
-
-    Mock::given(method("GET"))
         .and(path("/environment-document/"))
         .and(header("User-Agent", EXPECTED_USER_AGENT))
         .respond_with(ResponseTemplate::new(200).set_body_json(document_body()))
@@ -64,7 +52,10 @@ async fn test_requests_to_flagsmith_api_send_edge_proxy_user_agent() {
         .await;
 
     let service = EnvironmentService::new(AppSettings {
-        proxy_key: Some(PROXY_KEY.to_string()),
+        environment_key_pairs: vec![EnvironmentKeyPair {
+            client_side_key: CLIENT_KEY.to_string(),
+            server_side_key: SERVER_KEY.to_string(),
+        }],
         api_url: mock_server.uri(),
         ..AppSettings::default()
     });
@@ -72,7 +63,7 @@ async fn test_requests_to_flagsmith_api_send_edge_proxy_user_agent() {
     // When
     let success = service.refresh_environment_caches().await;
 
-    // Then: both the proxy config and the environment document were fetched.
+    // Then: the environment document was fetched.
     assert!(success);
     assert!(service.cache.get_environment(CLIENT_KEY).await.is_some());
 }

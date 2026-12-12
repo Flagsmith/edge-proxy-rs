@@ -2,8 +2,7 @@ use crate::config::AppSettings;
 use crate::config::logging::subscriber;
 use crate::environments::EnvironmentSource;
 use crate::identities::IdentityStore;
-use crate::routes::create_router_for_service;
-use crate::services::EnvironmentService;
+use crate::routes::{Hooks, create_router_with_hooks};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -18,8 +17,10 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     Server {
         settings,
-        identity_store,
-        environment_source: None,
+        hooks: Hooks {
+            identity_store,
+            ..Hooks::default()
+        },
         log_layers: Vec::new(),
     }
     .run()
@@ -46,8 +47,7 @@ pub async fn run(
 /// ```
 pub struct Server {
     settings: AppSettings,
-    identity_store: Option<Arc<dyn IdentityStore>>,
-    environment_source: Option<Arc<dyn EnvironmentSource>>,
+    hooks: Hooks,
     log_layers: Vec<Box<dyn Layer<Registry> + Send + Sync>>,
 }
 
@@ -55,21 +55,20 @@ impl Server {
     pub fn new(settings: AppSettings) -> Self {
         Self {
             settings,
-            identity_store: None,
-            environment_source: None,
+            hooks: Hooks::default(),
             log_layers: Vec::new(),
         }
     }
 
     pub fn identity_store(mut self, store: Arc<dyn IdentityStore>) -> Self {
-        self.identity_store = Some(store);
+        self.hooks.identity_store = Some(store);
         self
     }
 
     /// Serves the environments `source` lists on top of the statically
-    /// configured ones, in place of the built-in proxy config fetch.
+    /// configured ones.
     pub fn environment_source(mut self, source: Arc<dyn EnvironmentSource>) -> Self {
-        self.environment_source = Some(source);
+        self.hooks.environment_source = Some(source);
         self
     }
 
@@ -83,15 +82,11 @@ impl Server {
     /// Installs the global logger, then serves.
     pub async fn run(self) -> anyhow::Result<()> {
         subscriber(&self.settings.logging, self.log_layers).init();
-        serve(self.settings, self.identity_store, self.environment_source).await
+        serve(self.settings, self.hooks).await
     }
 }
 
-async fn serve(
-    settings: AppSettings,
-    identity_store: Option<Arc<dyn IdentityStore>>,
-    environment_source: Option<Arc<dyn EnvironmentSource>>,
-) -> anyhow::Result<()> {
+async fn serve(settings: AppSettings, hooks: Hooks) -> anyhow::Result<()> {
     if let Some(path) = &settings.missing_config_file_path {
         info!("Configuration file at {} not found", path);
     }
@@ -106,25 +101,15 @@ async fn serve(
     // serde defaults these fields, so a typo'd field name parses as an
     // empty set and the proxy would report healthy while rejecting every
     // request — make that state loud.
-    if settings.environment_key_pairs.is_empty()
-        && settings.proxy_key.is_none()
-        && environment_source.is_none()
-    {
+    if settings.environment_key_pairs.is_empty() && hooks.environment_source.is_none() {
         warn!(
-            "No environments configured: environment_key_pairs and proxy_key \
-             are both empty or missing, so every request will be rejected \
-             with 401"
+            "No environments configured: environment_key_pairs is empty or \
+             missing and no environment source is installed, so every request \
+             will be rejected with 401"
         );
     }
 
-    let mut environment_service = EnvironmentService::new(settings.clone());
-    if let Some(identity_store) = identity_store {
-        environment_service = environment_service.with_identity_store(identity_store);
-    }
-    if let Some(environment_source) = environment_source {
-        environment_service = environment_service.with_environment_source(environment_source);
-    }
-    let (app, state) = create_router_for_service(environment_service);
+    let (app, state) = create_router_with_hooks(settings.clone(), hooks);
 
     // Refreshes must never overlap: a delayed older poll finishing after a
     // newer one could restore removed environments or rotated keys. The

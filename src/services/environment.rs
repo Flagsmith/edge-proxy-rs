@@ -3,11 +3,8 @@ use crate::config::settings::AppSettings;
 use crate::environments::{EnvironmentIndex, EnvironmentKeys, EnvironmentSource};
 use crate::error::{EdgeProxyError, Result};
 use crate::identities::IdentityStore;
-use crate::models::{
-    APIFeatureState, IdentityResponse, IdentityWithTraits, ProxyConfigEnvironment, TraitModel,
-};
+use crate::models::{APIFeatureState, IdentityResponse, IdentityWithTraits, TraitModel};
 use crate::services::feature_utils::filter_out_server_key_only_flag_results;
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flagsmith_flag_engine::engine::get_evaluation_result;
 use flagsmith_flag_engine::engine_eval::{FlagResult, add_identity_to_context};
@@ -44,14 +41,6 @@ impl EnvironmentService {
 
         let environments = EnvironmentIndex::from_settings(&settings.environment_key_pairs);
 
-        let environment_source = settings.proxy_key.clone().map(|proxy_key| {
-            Arc::new(ProxyConfigSource {
-                client: client.clone(),
-                api_url: settings.api_url.clone(),
-                proxy_key,
-            }) as Arc<dyn EnvironmentSource>
-        });
-
         Self {
             cache: Arc::new(LocalMemEnvironmentsCache::new()),
             client,
@@ -59,7 +48,7 @@ impl EnvironmentService {
             last_updated_at: Arc::new(RwLock::new(None)),
             environments,
             identity_store: None,
-            environment_source,
+            environment_source: None,
         }
     }
 
@@ -74,7 +63,8 @@ impl EnvironmentService {
         self
     }
 
-    /// Replaces the built-in proxy config fetch, when one is configured.
+    /// Serves the environments `environment_source` lists on top of the
+    /// statically configured ones.
     pub fn with_environment_source(
         mut self,
         environment_source: Arc<dyn EnvironmentSource>,
@@ -84,8 +74,8 @@ impl EnvironmentService {
     }
 
     pub async fn refresh_environment_caches(&self) -> bool {
-        // Sync first so an environment added to the proxy config gets its
-        // document fetched in the same pass.
+        // Sync first so an environment added by the environment source gets
+        // its document fetched in the same pass.
         let mut all_success = self.sync_environment_source().await;
 
         for keys in self.environments.snapshot() {
@@ -139,7 +129,10 @@ impl EnvironmentService {
         let environments = match environment_source.environments().await {
             Ok(environments) => environments,
             Err(e) => {
-                error!(error = %e, "Failed to fetch proxy config");
+                error!(
+                    error = %e,
+                    "Failed to fetch environments from the environment source"
+                );
                 return false;
             }
         };
@@ -150,7 +143,7 @@ impl EnvironmentService {
                 let usable = keys.valid_server_key().is_some();
                 if !usable {
                     debug!(
-                        "Skipping proxy config environment {}: no usable server-side key",
+                        "Skipping environment {}: no usable server-side key",
                         keys.client_key
                     );
                 }
@@ -161,11 +154,14 @@ impl EnvironmentService {
 
         for keys in &result.removed {
             self.cache.remove_environment(&keys.client_key).await;
-            info!("Environment removed from proxy config: {}", keys.client_key);
+            info!(
+                "Environment removed by the environment source: {}",
+                keys.client_key
+            );
         }
         if result.changed > 0 || !result.removed.is_empty() {
             info!(
-                "Proxy config applied: {} changed, {} removed",
+                "Environment source applied: {} changed, {} removed",
                 result.changed,
                 result.removed.len()
             );
@@ -500,35 +496,6 @@ impl EnvironmentService {
             debug!("Polling environments...");
             self.refresh_environment_caches().await;
         }
-    }
-}
-
-/// The environments the proxy config endpoint lists for the proxy key.
-struct ProxyConfigSource {
-    client: Client,
-    api_url: String,
-    proxy_key: String,
-}
-
-impl ProxyConfigSource {
-    async fn fetch_proxy_config(&self) -> Result<Vec<ProxyConfigEnvironment>> {
-        let url = format!("{}/proxy/config/", self.api_url);
-        let response = self
-            .client
-            .get(&url)
-            .header("X-Proxy-Key", &self.proxy_key)
-            .send()
-            .await?;
-        response.error_for_status_ref()?;
-        Ok(response.json().await?)
-    }
-}
-
-#[async_trait]
-impl EnvironmentSource for ProxyConfigSource {
-    async fn environments(&self) -> anyhow::Result<Vec<EnvironmentKeys>> {
-        let config = self.fetch_proxy_config().await?;
-        Ok(config.into_iter().map(EnvironmentKeys::from).collect())
     }
 }
 
