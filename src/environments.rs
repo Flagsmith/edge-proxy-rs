@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 
@@ -45,6 +46,18 @@ impl EnvironmentKeys {
     pub fn valid_server_key(&self) -> Option<&ServerKey> {
         self.server_keys.iter().find(|key| key.is_valid())
     }
+}
+
+/// Tells the proxy which environments to serve. The proxy asks once per
+/// poll and serves these environments on top of the statically configured
+/// ones.
+#[async_trait]
+pub trait EnvironmentSource: Send + Sync {
+    /// An environment missing from the list stops being served, so return
+    /// an error when the full list is not known: on an error the proxy
+    /// keeps serving what it has. Keep each environment's server keys in a
+    /// stable order, because a reordered list counts as a change.
+    async fn environments(&self) -> anyhow::Result<Vec<EnvironmentKeys>>;
 }
 
 /// What a `sync_to` call did, for logging and cache invalidation.

@@ -25,15 +25,21 @@ pub fn create_router(
     settings: AppSettings,
     identity_store: Option<Arc<dyn IdentityStore>>,
 ) -> (Router, AppState) {
-    let cors = cors::layer(&settings.allow_origins);
-    let usage = Arc::new(UsageProcessor::new(&settings));
     let environment_service = EnvironmentService::new(settings);
+    create_router_for_service(match identity_store {
+        Some(identity_store) => environment_service.with_identity_store(identity_store),
+        None => environment_service,
+    })
+}
+
+pub(crate) fn create_router_for_service(
+    environment_service: EnvironmentService,
+) -> (Router, AppState) {
+    let cors = cors::layer(&environment_service.settings.allow_origins);
+    let usage = Arc::new(UsageProcessor::new(&environment_service.settings));
     let state = AppState {
         usage,
-        environments: Arc::new(match identity_store {
-            Some(identity_store) => environment_service.with_identity_store(identity_store),
-            None => environment_service,
-        }),
+        environments: Arc::new(environment_service),
     };
 
     let router = Router::new()
