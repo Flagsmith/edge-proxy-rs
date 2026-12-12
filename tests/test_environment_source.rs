@@ -154,8 +154,7 @@ async fn test_environment_dropped_by_environment_source_is_removed_and_uncached(
     // When the source's next answer omits the environment
     let all_success = service.refresh_environment_caches().await;
 
-    // Then it is gone — including the primed cache entry, which is
-    // consulted before the key gate
+    // Then neither key is served and its cached document is gone
     assert!(all_success);
     assert!(matches!(
         service.get_flags_response_data(CLIENT_KEY, None).await,
@@ -165,6 +164,7 @@ async fn test_environment_dropped_by_environment_source_is_removed_and_uncached(
         service.get_environment(SERVER_KEY).await,
         Err(EdgeProxyError::FlagsmithUnknownKey(_))
     ));
+    assert!(service.cache.get_environment(CLIENT_KEY).await.is_none());
 }
 
 #[tokio::test]

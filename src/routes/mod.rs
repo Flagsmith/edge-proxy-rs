@@ -113,7 +113,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn router_with_an_environment_source_serves_its_environments() {
+    async fn router_with_an_environment_source_knows_its_environments() {
         // Given
         let mock_server = MockServer::start().await;
         let settings = AppSettings {
