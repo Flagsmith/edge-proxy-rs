@@ -24,14 +24,15 @@ pub enum EdgeProxyError {
     #[error("configuration error: {0}")]
     ConfigurationError(String),
 
-    #[error("HTTP request failed: {}", error_chain(.0))]
+    #[error("HTTP request failed")]
     HttpError(#[from] reqwest::Error),
 
-    #[error("JSON serialization error: {0}")]
+    #[error("JSON serialization error")]
     SerializationError(#[from] serde_json::Error),
 }
 
 /// An error's message followed by the message of each underlying cause.
+/// Use it when logging: an error's own message leaves its causes out, and
 /// `reqwest` says only "error sending request" at the top level; the timeout,
 /// connection or DNS failure behind it sits further down the chain.
 pub fn error_chain(error: &dyn std::error::Error) -> String {
@@ -132,21 +133,43 @@ mod tests {
 
     #[test]
     fn error_chain_appends_every_cause() {
-        assert_eq!(error_chain(&Outer(Inner)), "outer: inner");
-        assert_eq!(error_chain(&Inner), "inner");
+        // Given
+        let error = Outer(Inner);
+
+        // When
+        let message = error_chain(&error);
+
+        // Then
+        assert_eq!(message, "outer: inner");
+    }
+
+    #[test]
+    fn error_chain_of_an_error_without_a_cause_is_its_message() {
+        // Given
+        let error = Inner;
+
+        // When
+        let message = error_chain(&error);
+
+        // Then
+        assert_eq!(message, "inner");
     }
 
     #[tokio::test]
-    async fn http_error_message_names_the_underlying_cause() {
-        // Bind then drop, so the port is known to refuse connections.
+    async fn error_chain_of_a_failed_request_names_the_underlying_cause() {
+        // Given a request to a port that refuses connections
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         drop(listener);
-
         let cause = reqwest::get(&url).await.unwrap_err();
-        let top_level = cause.to_string();
-        let message = EdgeProxyError::from(cause).to_string();
+        let expected = format!("HTTP request failed: {}", error_chain(&cause));
 
-        assert!(message.starts_with(&format!("HTTP request failed: {top_level}: ")));
+        // When
+        let message = error_chain(&EdgeProxyError::from(cause));
+
+        // Then each cause appears once, down to the refused connection
+        assert_eq!(message, expected);
+        assert_eq!(message.matches("error sending request").count(), 1);
+        assert!(message.to_lowercase().contains("connection refused"));
     }
 }

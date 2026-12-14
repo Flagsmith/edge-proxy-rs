@@ -1,7 +1,7 @@
 use crate::cache::{EnvironmentsCache, LocalMemEnvironmentsCache};
 use crate::config::settings::AppSettings;
 use crate::environments::{EnvironmentIndex, EnvironmentKeys};
-use crate::error::{EdgeProxyError, Result};
+use crate::error::{EdgeProxyError, Result, error_chain};
 use crate::identities::IdentityStore;
 use crate::models::{
     APIFeatureState, IdentityResponse, IdentityWithTraits, ProxyConfigEnvironment, TraitModel,
@@ -80,7 +80,7 @@ impl EnvironmentService {
                 Err(e) => {
                     error!(
                         client_key = %keys.client_key,
-                        error = %e,
+                        error = %error_chain(&e),
                         "Failed to fetch environment"
                     );
                     all_success = false;
@@ -119,7 +119,7 @@ impl EnvironmentService {
         let config = match self.fetch_proxy_config(proxy_key).await {
             Ok(config) => config,
             Err(e) => {
-                error!(error = %e, "Failed to fetch proxy config");
+                error!(error = %error_chain(&e), "Failed to fetch proxy config");
                 return false;
             }
         };
