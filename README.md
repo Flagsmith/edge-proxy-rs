@@ -116,7 +116,7 @@ Set `proxy_key` to have the proxy discover its environments from the Flagsmith A
 `environment_key_pairs`.
 
 With a proxy key, environment documents are fetched from `{api_url}/proxy/environment-document/` using the client-side
-key, so environments need no server-side key.
+key and the proxy key, so environments need no server-side key.
 
 ### Custom Config Path
 
