@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.6.0...v0.6.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* log the underlying cause of failed HTTP requests ([#56](https://github.com/Flagsmith/edge-proxy-rs/issues/56)) ([8b8a56b](https://github.com/Flagsmith/edge-proxy-rs/commit/8b8a56bcb2cf4b10d1f40059b2efa9fd9193a093))
+
 ## [0.6.0](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.5.0...v0.6.0) (2026-12-11)
 
 
