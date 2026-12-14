@@ -341,3 +341,34 @@ async fn test_proxy_key_without_environment_source_never_calls_the_proxy_config_
         Err(EdgeProxyError::FlagsmithUnknownKey(_))
     ));
 }
+
+/// Fails with an error that has an underlying cause.
+struct FailingEnvironmentSource;
+
+#[async_trait]
+impl EnvironmentSource for FailingEnvironmentSource {
+    async fn environments(&self) -> anyhow::Result<Vec<EnvironmentKeys>> {
+        Err(anyhow::anyhow!("connection refused").context("could not reach the API"))
+    }
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_environment_source_failure_logs_the_underlying_cause() {
+    // Given a source whose error has an underlying cause
+    let mock_server = MockServer::start().await;
+    let service = EnvironmentService::new(settings(&mock_server.uri(), vec![]))
+        .with_environment_source(Arc::new(FailingEnvironmentSource));
+
+    // When the source fails
+    let all_success = service.refresh_environment_caches().await;
+
+    // Then the log names the cause, not only the outer message
+    assert!(!all_success);
+    assert!(logs_contain(
+        "Failed to fetch environments from the environment source"
+    ));
+    assert!(logs_contain(
+        "error=could not reach the API: connection refused"
+    ));
+}

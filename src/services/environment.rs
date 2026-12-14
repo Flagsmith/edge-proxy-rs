@@ -1,7 +1,7 @@
 use crate::cache::{EnvironmentsCache, LocalMemEnvironmentsCache};
 use crate::config::settings::AppSettings;
 use crate::environments::{EnvironmentIndex, EnvironmentKeys, EnvironmentSource};
-use crate::error::{EdgeProxyError, Result};
+use crate::error::{EdgeProxyError, Result, error_chain};
 use crate::identities::IdentityStore;
 use crate::models::{APIFeatureState, IdentityResponse, IdentityWithTraits, TraitModel};
 use crate::services::feature_utils::filter_out_server_key_only_flag_results;
@@ -90,7 +90,7 @@ impl EnvironmentService {
                 Err(e) => {
                     error!(
                         client_key = %keys.client_key,
-                        error = %e,
+                        error = %error_chain(&e),
                         "Failed to fetch environment"
                     );
                     all_success = false;
@@ -130,7 +130,7 @@ impl EnvironmentService {
             Ok(environments) => environments,
             Err(e) => {
                 error!(
-                    error = %e,
+                    error = %error_chain(e.as_ref()),
                     "Failed to fetch environments from the environment source"
                 );
                 return false;
