@@ -31,10 +31,8 @@ pub enum EdgeProxyError {
     SerializationError(#[from] serde_json::Error),
 }
 
-/// An error's message followed by the message of each underlying cause.
-/// Use it when logging: an error's own message leaves its causes out, and
-/// `reqwest` says only "error sending request" at the top level; the timeout,
-/// connection or DNS failure behind it sits further down the chain.
+/// An error's message followed by each underlying cause, for logging.
+/// The real reason, such as a timeout, is often only in a cause.
 pub fn error_chain(error: &dyn std::error::Error) -> String {
     let mut message = error.to_string();
     let mut source = error.source();
