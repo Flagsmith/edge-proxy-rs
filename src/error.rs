@@ -31,8 +31,6 @@ pub enum EdgeProxyError {
     SerializationError(#[from] serde_json::Error),
 }
 
-/// An error's message followed by each underlying cause, for logging.
-/// The real reason, such as a timeout, is often only in a cause.
 pub fn error_chain(error: &dyn std::error::Error) -> String {
     let mut message = error.to_string();
     let mut source = error.source();
