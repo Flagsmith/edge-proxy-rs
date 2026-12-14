@@ -224,4 +224,3 @@ src/
 ## Documentation
 
 See [Edge Proxy documentation](https://docs.flagsmith.com/advanced-use/edge-proxy).
-
