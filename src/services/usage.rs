@@ -1,4 +1,5 @@
 use crate::config::settings::AppSettings;
+use crate::error::error_chain;
 use crate::usage::{Resource, UsageBatch, UsageCounts};
 use parking_lot::Mutex;
 use reqwest::Client;
@@ -108,7 +109,10 @@ impl UsageProcessor {
                 Outcome::Failed
             }
             Err(e) => {
-                error!(error = %e, "Failed to report usage: request failed");
+                error!(
+                    error = %error_chain(&e),
+                    "Failed to report usage: request failed"
+                );
                 Outcome::Failed
             }
         }
