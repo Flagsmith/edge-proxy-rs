@@ -334,3 +334,24 @@ async fn test_environment_whose_only_key_is_deactivated_is_dropped() {
         Err(EdgeProxyError::FlagsmithUnknownKey(_))
     ));
 }
+
+#[tokio::test]
+#[traced_test]
+async fn test_proxy_config_fetch_failure_logs_the_underlying_cause() {
+    // Given an API address that refuses connections
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let service = EnvironmentService::new(settings(&api_url, vec![]));
+
+    // When the sync cannot reach the API
+    let all_success = service.refresh_environment_caches().await;
+
+    // Then the log names the cause, not only that the request failed
+    assert!(!all_success);
+    assert!(logs_contain("Failed to fetch proxy config"));
+    assert!(logs_contain(
+        "error=HTTP request failed: error sending request"
+    ));
+    assert!(logs_contain("Connection refused"));
+}
