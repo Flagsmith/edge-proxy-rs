@@ -56,7 +56,7 @@ async fn test_requests_to_flagsmith_api_send_edge_proxy_user_agent() {
         .await;
 
     Mock::given(method("GET"))
-        .and(path("/environment-document/"))
+        .and(path("/proxy/environment-document/"))
         .and(header("User-Agent", EXPECTED_USER_AGENT))
         .respond_with(ResponseTemplate::new(200).set_body_json(document_body()))
         .expect(1)
