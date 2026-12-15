@@ -110,6 +110,11 @@ the config file is optional.
 }
 ```
 
+### Proxy Key
+
+With `proxy_key` set, environment documents are fetched from `{api_url}/proxy/environment-document/` using the client-side
+key and the proxy key, so environments need no server-side key.
+
 ### Custom Config Path
 
 ```bash
@@ -216,4 +221,3 @@ src/
 ## Documentation
 
 See [Edge Proxy documentation](https://docs.flagsmith.com/advanced-use/edge-proxy).
-

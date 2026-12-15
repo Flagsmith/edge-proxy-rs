@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.0](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.6.1...v0.7.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* with proxy_key set, the Flagsmith API must serve /api/v1/proxy/environment-document/.
+
+### Features
+
+* Fetch environment documents with the proxy key ([#58](https://github.com/Flagsmith/edge-proxy-rs/issues/58)) ([b977791](https://github.com/Flagsmith/edge-proxy-rs/commit/b977791db7851ee88d9322e619555d699e22bf66))
+
 ## [0.6.1](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.6.0...v0.6.1) (2026-12-14)
 
 

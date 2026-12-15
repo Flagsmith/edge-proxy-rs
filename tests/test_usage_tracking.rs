@@ -75,6 +75,15 @@ async fn mount_document(mock_server: &MockServer) {
         .await;
 }
 
+async fn mount_proxy_document(mock_server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/proxy/environment-document/"))
+        .and(header("X-Proxy-Key", PROXY_KEY))
+        .respond_with(ResponseTemplate::new(200).set_body_json(document_body()))
+        .mount(mock_server)
+        .await;
+}
+
 async fn mount_usage(mock_server: &MockServer, status: u16, up_to: Option<u64>) {
     let mut mock = Mock::given(method("POST"))
         .and(path("/proxy/usage/"))
@@ -109,7 +118,7 @@ async fn test_served_requests_flush_aggregated_usage() {
     // Given a statically configured environment served through the full
     // router
     let mock_server = MockServer::start().await;
-    mount_document(&mock_server).await;
+    mount_proxy_document(&mock_server).await;
     mount_usage(&mock_server, 204, None).await;
     let (app, state) = create_router(
         settings(
@@ -172,7 +181,7 @@ async fn test_served_requests_flush_aggregated_usage() {
 async fn test_unresolved_keys_are_never_counted() {
     // Given a proxy serving one environment
     let mock_server = MockServer::start().await;
-    mount_document(&mock_server).await;
+    mount_proxy_document(&mock_server).await;
     let (app, state) = create_router(
         settings(
             &mock_server.uri(),
@@ -205,12 +214,12 @@ async fn test_failed_requests_are_not_counted() {
     // Given one environment that serves and one whose document never loaded
     let mock_server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/environment-document/"))
-        .and(header("X-Environment-Key", "ser.broken_key"))
+        .and(path("/proxy/environment-document/"))
+        .and(header("X-Environment-Key", "broken_client"))
         .respond_with(ResponseTemplate::new(500))
         .mount(&mock_server)
         .await;
-    mount_document(&mock_server).await;
+    mount_proxy_document(&mock_server).await;
     let (app, state) = create_router(
         settings(
             &mock_server.uri(),
@@ -248,7 +257,7 @@ async fn test_failed_requests_are_not_counted() {
 async fn test_failed_flush_retries_the_same_batch_before_new_counts() {
     // Given a served request and a usage endpoint that fails once
     let mock_server = MockServer::start().await;
-    mount_document(&mock_server).await;
+    mount_proxy_document(&mock_server).await;
     mount_usage(&mock_server, 500, Some(1)).await;
     mount_usage(&mock_server, 204, None).await;
     let config = settings(
@@ -313,7 +322,7 @@ async fn test_flush_without_proxy_key_is_inert() {
 async fn test_rejected_flush_drops_the_batch_instead_of_retrying_it() {
     // Given a served request and a usage endpoint that rejects the batch
     let mock_server = MockServer::start().await;
-    mount_document(&mock_server).await;
+    mount_proxy_document(&mock_server).await;
     mount_usage(&mock_server, 400, None).await;
     let config = settings(
         &mock_server.uri(),
@@ -363,7 +372,7 @@ async fn test_flush_chunks_batches_to_the_server_cap() {
         .map(|n| environment_key_pair(&format!("client_{n}"), &format!("ser.key_{n}")))
         .collect();
     let mock_server = MockServer::start().await;
-    mount_document(&mock_server).await;
+    mount_proxy_document(&mock_server).await;
     mount_usage(&mock_server, 204, None).await;
     let config = settings(&mock_server.uri(), Some(PROXY_KEY), pairs);
     let service = EnvironmentService::new(config.clone());
@@ -392,12 +401,7 @@ async fn test_document_fetch_sends_x_proxy_key_header() {
     // Given a document endpoint that only answers requests carrying the
     // X-Proxy-Key header
     let mock_server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/environment-document/"))
-        .and(header("X-Proxy-Key", PROXY_KEY))
-        .respond_with(ResponseTemplate::new(200).set_body_json(document_body()))
-        .mount(&mock_server)
-        .await;
+    mount_proxy_document(&mock_server).await;
     let service = EnvironmentService::new(settings(
         &mock_server.uri(),
         Some(PROXY_KEY),
