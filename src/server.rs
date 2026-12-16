@@ -3,6 +3,7 @@ use crate::config::logging::subscriber;
 use crate::environments::EnvironmentSource;
 use crate::identities::IdentityStore;
 use crate::routes::{Hooks, create_router_with_hooks};
+use crate::usage::UsageTracker;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -72,6 +73,13 @@ impl Server {
         self
     }
 
+    /// Tells `tracker` about each served request that counts as usage.
+    /// Without one, usage is not tracked.
+    pub fn usage_tracker(mut self, tracker: Arc<dyn UsageTracker>) -> Self {
+        self.hooks.usage_tracker = Some(tracker);
+        self
+    }
+
     /// `layer` sees every log event, whatever the log level settings say.
     /// Give it its own filter, or debug logging is turned on process-wide.
     pub fn log_layer(mut self, layer: impl Layer<Registry> + Send + Sync + 'static) -> Self {
@@ -121,11 +129,6 @@ async fn serve(settings: AppSettings, hooks: Hooks) -> anyhow::Result<()> {
     let polling_service = state.environments.clone();
     tokio::spawn(async move {
         polling_service.poll_environments().await;
-    });
-
-    let usage = state.usage.clone();
-    tokio::spawn(async move {
-        usage.flush_periodically().await;
     });
 
     let addr = SocketAddr::from((
