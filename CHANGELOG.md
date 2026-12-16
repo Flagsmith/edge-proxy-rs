@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.7.0...v0.8.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* Replace the built-in proxy config fetch with an environment source hook ([#55](https://github.com/Flagsmith/edge-proxy-rs/issues/55))
+
+### Features
+
+* Replace the built-in proxy config fetch with an environment source hook ([#55](https://github.com/Flagsmith/edge-proxy-rs/issues/55)) ([627dbb1](https://github.com/Flagsmith/edge-proxy-rs/commit/627dbb15c27e146673a92e626db67956490d1d33))
+
 ## [0.7.0](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.6.1...v0.7.0) (2026-12-15)
 
 
