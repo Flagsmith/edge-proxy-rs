@@ -103,8 +103,8 @@ pub struct AppSettings {
     #[serde(default, deserialize_with = "json_str_or_native")]
     #[validate(nested)]
     pub environment_key_pairs: Vec<EnvironmentKeyPair>,
-    /// Credential for the proxy config endpoint; when set, the served
-    /// environments are kept in sync with it at every poll.
+    /// When set, sent as `X-Proxy-Key` on environment document fetches and
+    /// used to report usage, which is not reported otherwise.
     #[serde(default)]
     #[validate(length(min = 1))]
     pub proxy_key: Option<String>,
@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn test_config_with_empty_proxy_key_is_invalid() {
-        // Given an empty proxy_key, which would silently fail every sync
+        // Given an empty proxy_key, which would fail every usage report
         let settings: AppSettings = serde_json::from_str(r#"{"proxy_key": ""}"#).unwrap();
 
         // Then
@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn test_config_with_only_a_proxy_key_is_valid() {
-        // Given a config file that relies entirely on the proxy config
+        // Given a config file that relies entirely on an environment source
         let settings: AppSettings = serde_json::from_str(r#"{"proxy_key": "pk.secret"}"#).unwrap();
 
         // Then
