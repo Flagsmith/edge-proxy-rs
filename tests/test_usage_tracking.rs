@@ -5,6 +5,7 @@ use edge_proxy::routes::create_router;
 use edge_proxy::services::{EnvironmentService, UsageProcessor};
 use edge_proxy::usage::Resource;
 use serde_json::{Value, json};
+use std::time::Duration;
 use tracing_test::traced_test;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -363,6 +364,30 @@ async fn test_unreachable_usage_endpoint_fails_the_flush_and_logs_the_cause() {
     // Then the request error is logged with the URL it tried
     assert!(logs_contain("Failed to report usage: request failed"));
     assert!(logs_contain(&format!("{api_url}/proxy/usage/")));
+}
+
+#[tokio::test]
+#[traced_test]
+async fn test_usage_report_times_out_after_the_configured_poll_timeout() {
+    // Given a counted request and a usage endpoint slower than the timeout
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/proxy/usage/"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(1500)))
+        .mount(&mock_server)
+        .await;
+    let config = AppSettings {
+        api_poll_timeout_seconds: 1,
+        ..settings(&mock_server.uri(), Some(PROXY_KEY), vec![])
+    };
+    let usage = UsageProcessor::new(&config);
+    usage.track(CLIENT_KEY, Resource::Flags);
+
+    // When the flush waits longer than the configured timeout
+    assert!(!usage.flush().await);
+
+    // Then it gives up and logs the failure
+    assert!(logs_contain("Failed to report usage: request failed"));
 }
 
 #[tokio::test]

@@ -25,12 +25,11 @@ pub struct UsageProcessor {
 impl UsageProcessor {
     /// Mirrors MAX_USAGE_ROWS on the usage endpoint.
     const MAX_ROWS_PER_FLUSH: usize = 1000;
-    const USAGE_REQUEST_TIMEOUT_SECONDS: u64 = 5;
 
     pub fn new(settings: &AppSettings) -> Self {
         // TODO: consolidate with EnvironmentService's client into a single constructor
         let client = Client::builder()
-            .timeout(Duration::from_secs(Self::USAGE_REQUEST_TIMEOUT_SECONDS))
+            .timeout(Duration::from_secs(settings.api_poll_timeout_seconds))
             .build()
             .expect("Failed to create HTTP client");
         Self {
