@@ -1,7 +1,7 @@
 use crate::config::AppSettings;
 use crate::config::logging::subscriber;
 use crate::environments::EnvironmentSource;
-use crate::identities::IdentityStore;
+use crate::identities::{IdentityStore, IdentityTracker};
 use crate::routes::{Hooks, create_router_with_hooks};
 use crate::usage::UsageTracker;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -63,6 +63,13 @@ impl Server {
 
     pub fn identity_store(mut self, store: Arc<dyn IdentityStore>) -> Self {
         self.hooks.identity_store = Some(store);
+        self
+    }
+
+    /// Tells `tracker` about each served identity request, with the flags
+    /// it served.
+    pub fn identity_tracker(mut self, tracker: Arc<dyn IdentityTracker>) -> Self {
+        self.hooks.identity_tracker = Some(tracker);
         self
     }
 
