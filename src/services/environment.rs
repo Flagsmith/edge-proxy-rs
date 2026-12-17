@@ -2,7 +2,7 @@ use crate::cache::{EnvironmentsCache, LocalMemEnvironmentsCache};
 use crate::config::settings::AppSettings;
 use crate::environments::{EnvironmentIndex, EnvironmentKeys, EnvironmentSource};
 use crate::error::{EdgeProxyError, Result, error_chain};
-use crate::identities::IdentityStore;
+use crate::identities::{IdentityStore, IdentityTracker};
 use crate::models::{APIFeatureState, IdentityResponse, IdentityWithTraits, TraitModel};
 use crate::services::feature_utils::filter_out_server_key_only_flag_results;
 use chrono::{DateTime, Utc};
@@ -27,6 +27,7 @@ pub struct EnvironmentService {
     pub last_updated_at: Arc<RwLock<Option<DateTime<Utc>>>>,
     environments: EnvironmentIndex,
     identity_store: Option<Arc<dyn IdentityStore>>,
+    identity_tracker: Option<Arc<dyn IdentityTracker>>,
     environment_source: Option<Arc<dyn EnvironmentSource>>,
 }
 
@@ -48,6 +49,7 @@ impl EnvironmentService {
             last_updated_at: Arc::new(RwLock::new(None)),
             environments,
             identity_store: None,
+            identity_tracker: None,
             environment_source: None,
         }
     }
@@ -60,6 +62,11 @@ impl EnvironmentService {
 
     pub fn with_identity_store(mut self, identity_store: Arc<dyn IdentityStore>) -> Self {
         self.identity_store = Some(identity_store);
+        self
+    }
+
+    pub fn with_identity_tracker(mut self, identity_tracker: Arc<dyn IdentityTracker>) -> Self {
+        self.identity_tracker = Some(identity_tracker);
         self
     }
 
@@ -408,7 +415,7 @@ impl EnvironmentService {
         environment_key: &str,
     ) -> Result<IdentityResponse> {
         let keys = self.resolve_key(environment_key)?;
-        match &self.identity_store {
+        let response = match &self.identity_store {
             None => {
                 self.evaluate_identity(
                     &keys,
@@ -417,7 +424,7 @@ impl EnvironmentService {
                     &identity.traits,
                     &[],
                 )
-                .await
+                .await?
             }
             Some(identity_store) => {
                 self.evaluate_with_identity_store(
@@ -426,9 +433,13 @@ impl EnvironmentService {
                     environment_key,
                     identity,
                 )
-                .await
+                .await?
             }
+        };
+        if let Some(identity_tracker) = &self.identity_tracker {
+            identity_tracker.track(&keys.client_key, &identity.identifier, &response.flags);
         }
+        Ok(response)
     }
 
     async fn evaluate_with_identity_store(

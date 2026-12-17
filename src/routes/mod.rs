@@ -6,7 +6,7 @@ pub mod identities;
 
 use crate::config::AppSettings;
 use crate::environments::EnvironmentSource;
-use crate::identities::IdentityStore;
+use crate::identities::{IdentityStore, IdentityTracker};
 use crate::middleware::{cors, usage};
 use crate::services::EnvironmentService;
 use crate::state::AppState;
@@ -26,6 +26,7 @@ pub(crate) const ENVIRONMENT_DOCUMENT_PATH: &str = "/api/v1/environment-document
 #[derive(Default)]
 pub(crate) struct Hooks {
     pub(crate) identity_store: Option<Arc<dyn IdentityStore>>,
+    pub(crate) identity_tracker: Option<Arc<dyn IdentityTracker>>,
     pub(crate) environment_source: Option<Arc<dyn EnvironmentSource>>,
     pub(crate) usage_tracker: Option<Arc<dyn UsageTracker>>,
 }
@@ -50,6 +51,9 @@ pub(crate) fn create_router_with_hooks(settings: AppSettings, hooks: Hooks) -> (
     let mut environment_service = EnvironmentService::new(settings);
     if let Some(identity_store) = hooks.identity_store {
         environment_service = environment_service.with_identity_store(identity_store);
+    }
+    if let Some(identity_tracker) = hooks.identity_tracker {
+        environment_service = environment_service.with_identity_tracker(identity_tracker);
     }
     if let Some(environment_source) = hooks.environment_source {
         environment_service = environment_service.with_environment_source(environment_source);
