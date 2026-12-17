@@ -8,8 +8,9 @@ use crate::config::AppSettings;
 use crate::environments::EnvironmentSource;
 use crate::identities::IdentityStore;
 use crate::middleware::{cors, usage};
-use crate::services::{EnvironmentService, UsageProcessor};
+use crate::services::EnvironmentService;
 use crate::state::AppState;
+use crate::usage::UsageTracker;
 use axum::{
     Router,
     middleware::{from_fn_with_state, map_response},
@@ -26,6 +27,7 @@ pub(crate) const ENVIRONMENT_DOCUMENT_PATH: &str = "/api/v1/environment-document
 pub(crate) struct Hooks {
     pub(crate) identity_store: Option<Arc<dyn IdentityStore>>,
     pub(crate) environment_source: Option<Arc<dyn EnvironmentSource>>,
+    pub(crate) usage_tracker: Option<Arc<dyn UsageTracker>>,
 }
 
 pub fn create_router(
@@ -45,7 +47,6 @@ pub fn create_router(
 // run the same wiring.
 pub(crate) fn create_router_with_hooks(settings: AppSettings, hooks: Hooks) -> (Router, AppState) {
     let cors = cors::layer(&settings.allow_origins);
-    let usage = Arc::new(UsageProcessor::new(&settings));
     let mut environment_service = EnvironmentService::new(settings);
     if let Some(identity_store) = hooks.identity_store {
         environment_service = environment_service.with_identity_store(identity_store);
@@ -54,7 +55,7 @@ pub(crate) fn create_router_with_hooks(settings: AppSettings, hooks: Hooks) -> (
         environment_service = environment_service.with_environment_source(environment_source);
     }
     let state = AppState {
-        usage,
+        usage: hooks.usage_tracker,
         environments: Arc::new(environment_service),
     };
 

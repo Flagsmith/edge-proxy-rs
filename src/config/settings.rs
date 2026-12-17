@@ -103,8 +103,7 @@ pub struct AppSettings {
     #[serde(default, deserialize_with = "json_str_or_native")]
     #[validate(nested)]
     pub environment_key_pairs: Vec<EnvironmentKeyPair>,
-    /// When set, sent as `X-Proxy-Key` on environment document fetches and
-    /// used to report usage, which is not reported otherwise.
+    /// When set, sent as `X-Proxy-Key` on environment document fetches.
     #[serde(default)]
     #[validate(length(min = 1))]
     pub proxy_key: Option<String>,
@@ -125,13 +124,6 @@ pub struct AppSettings {
         deserialize_with = "json_str_or_native"
     )]
     pub allow_origins: Vec<String>,
-    // A zero interval would panic the flush task silently.
-    #[serde(
-        default = "default_usage_flush_interval",
-        deserialize_with = "json_str_or_native"
-    )]
-    #[validate(range(min = 1))]
-    pub usage_flush_interval_seconds: u64,
     #[serde(default, deserialize_with = "json_str_or_native")]
     pub server: ServerSettings,
     #[serde(default, deserialize_with = "json_str_or_native")]
@@ -158,10 +150,6 @@ fn default_allow_origins() -> Vec<String> {
     vec!["*".to_string()]
 }
 
-fn default_usage_flush_interval() -> u64 {
-    60
-}
-
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -171,7 +159,6 @@ impl Default for AppSettings {
             api_poll_frequency_seconds: default_api_poll_frequency(),
             api_poll_timeout_seconds: default_api_poll_timeout(),
             allow_origins: default_allow_origins(),
-            usage_flush_interval_seconds: default_usage_flush_interval(),
             server: ServerSettings::default(),
             logging: LoggingSettings::default(),
             health_check: HealthCheckSettings::default(),
@@ -303,18 +290,9 @@ mod tests {
 
     #[test]
     fn test_config_with_empty_proxy_key_is_invalid() {
-        // Given an empty proxy_key, which would fail every usage report
+        // Given an empty proxy_key, which would fail every environment
+        // document fetch
         let settings: AppSettings = serde_json::from_str(r#"{"proxy_key": ""}"#).unwrap();
-
-        // Then
-        assert!(settings.validate().is_err());
-    }
-
-    #[test]
-    fn test_config_with_zero_usage_flush_interval_is_invalid() {
-        // Given an interval that would panic the flush task
-        let settings: AppSettings =
-            serde_json::from_str(r#"{"usage_flush_interval_seconds": 0}"#).unwrap();
 
         // Then
         assert!(settings.validate().is_err());
