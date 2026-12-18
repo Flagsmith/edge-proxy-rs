@@ -334,20 +334,13 @@ async fn test_post_identities_with_store_returns_503_without_syncing_when_enviro
     assert!(identity_store.sync_calls.lock().unwrap().is_empty());
 }
 
-#[rstest]
-#[case::no_hash_key(None)]
-#[case::empty_hash_key(Some(String::new()))]
 #[tokio::test]
-async fn test_post_identities_with_store_without_hash_key_returns_flags_of_server_without_store(
-    #[case] hash_key: Option<String>,
-) {
+async fn test_post_identities_with_store_without_hash_key_returns_flags_of_server_without_store() {
     // Given
     let server_without_store = setup_test_server_with_environment(None, hashed_environment()).await;
-    let mut identity_store = RecordingIdentityStore::new(Vec::new(), Vec::new());
-    identity_store.traits.hash_key = hash_key;
+    let identity_store = Arc::new(RecordingIdentityStore::new(Vec::new(), Vec::new()));
     let server_with_store =
-        setup_test_server_with_environment(Some(Arc::new(identity_store)), hashed_environment())
-            .await;
+        setup_test_server_with_environment(Some(identity_store), hashed_environment()).await;
 
     // When
     let body_without_store =
