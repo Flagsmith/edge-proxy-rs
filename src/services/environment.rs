@@ -423,6 +423,7 @@ impl EnvironmentService {
                     &identity.identifier,
                     &identity.traits,
                     &[],
+                    None,
                 )
                 .await?
             }
@@ -465,6 +466,7 @@ impl EnvironmentService {
             &identity.identifier,
             &traits.traits,
             &traits.system_traits,
+            traits.hash_key.as_deref(),
         )
         .await
     }
@@ -476,6 +478,7 @@ impl EnvironmentService {
         identifier: &str,
         traits: &[TraitModel],
         system_traits: &[TraitModel],
+        hash_key: Option<&str>,
     ) -> Result<IdentityResponse> {
         // Get pre-computed context from cache
         let context = self
@@ -494,8 +497,11 @@ impl EnvironmentService {
             .map(Into::into)
             .collect();
 
-        let context_with_identity =
+        let mut context_with_identity =
             add_identity_to_context(&context, identifier, &flagsmith_traits);
+        if let (Some(hash_key), Some(identity)) = (hash_key, &mut context_with_identity.identity) {
+            identity.key = hash_key.to_string();
+        }
 
         let evaluation_result = get_evaluation_result(&context_with_identity);
 

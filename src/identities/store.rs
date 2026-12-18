@@ -15,6 +15,7 @@ pub trait IdentityStore: Send + Sync {
 pub struct IdentityTraits {
     pub traits: Vec<TraitModel>,
     pub system_traits: Vec<TraitModel>,
+    pub hash_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
