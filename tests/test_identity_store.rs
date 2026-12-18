@@ -4,12 +4,18 @@ use async_trait::async_trait;
 use axum_test::TestServer;
 use edge_proxy::config::settings::{AppSettings, EnvironmentKeyPair};
 use edge_proxy::identities::{EnvironmentKeyType, IdentityStore, IdentityTraits};
+use edge_proxy::models::engine::Environment;
 use edge_proxy::models::{IdentityWithTraits, TraitModel};
 use edge_proxy::routes::create_router;
 use fixtures::*;
+use flagsmith_flag_engine::engine::get_evaluation_result;
+use flagsmith_flag_engine::engine_eval::{add_identity_to_context, environment_to_context};
 use rstest::rstest;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+
+const HASH_KEY: &str = "1";
 
 #[derive(Debug, PartialEq)]
 struct SyncCall {
@@ -29,6 +35,7 @@ impl RecordingIdentityStore {
             traits: IdentityTraits {
                 traits,
                 system_traits,
+                hash_key: None,
             },
             sync_calls: Mutex::new(Vec::new()),
         }
@@ -72,15 +79,85 @@ fn test_settings() -> AppSettings {
 }
 
 async fn setup_test_server(identity_store: Option<Arc<dyn IdentityStore>>) -> TestServer {
+    setup_test_server_with_environment(identity_store, environment_1()).await
+}
+
+async fn setup_test_server_with_environment(
+    identity_store: Option<Arc<dyn IdentityStore>>,
+    environment: Value,
+) -> TestServer {
     let (app, state) = create_router(test_settings(), identity_store);
 
     state
         .environments
         .cache
-        .put_environment(&environment_1_api_key(), environment_1())
+        .put_environment(&environment_1_api_key(), environment)
         .await;
 
     TestServer::new(app).unwrap()
+}
+
+/// `environment_1` plus a 50% multivariate feature, `mv_feature`, and a 50%
+/// percentage-split segment that overrides `feature_1`, so both depend on how
+/// the identity is hashed.
+fn hashed_environment() -> Value {
+    let mut environment = environment_1();
+    environment["feature_states"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "multivariate_feature_state_values": [
+                {
+                    "multivariate_feature_option": {"value": "variant", "id": 1},
+                    "percentage_allocation": 50.0,
+                    "id": 1,
+                    "mv_fs_value_uuid": "uuid-mv-1",
+                }
+            ],
+            "feature_state_value": "control",
+            "feature": {"name": "mv_feature", "type": "MULTIVARIATE", "id": 4},
+            "enabled": true,
+            "featurestate_uuid": "uuid-4",
+        }));
+    environment["project"]["segments"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "name": "percentage_split_segment",
+            "rules": [
+                {
+                    "conditions": [
+                        {"value": "50", "operator": "PERCENTAGE_SPLIT", "property_": null}
+                    ],
+                    "type": "ALL",
+                    "rules": [],
+                }
+            ],
+            "id": 2,
+            "feature_states": [
+                {
+                    "multivariate_feature_state_values": [],
+                    "feature_state_value": "in_split",
+                    "feature": {"name": "feature_1", "type": "STANDARD", "id": 1},
+                    "enabled": true,
+                    "featurestate_uuid": "uuid-segment-1",
+                }
+            ],
+        }));
+    environment
+}
+
+/// The value the engine gives `identity_1` in `hashed_environment` for
+/// `feature_name` when hashed with `hash_key`, or with the default key when
+/// `None`.
+fn engine_feature_value(feature_name: &str, hash_key: Option<&str>) -> Value {
+    let environment: Environment = serde_json::from_value(hashed_environment()).unwrap();
+    let context = environment_to_context(environment.to_flagsmith_environment());
+    let mut context = add_identity_to_context(&context, "identity_1", &[]);
+    if let Some(hash_key) = hash_key {
+        context.identity.as_mut().unwrap().key = hash_key.to_string();
+    }
+    serde_json::to_value(&get_evaluation_result(&context).flags[feature_name].value).unwrap()
 }
 
 async fn post_identity(server: &TestServer, environment_key: &str, traits: Value) -> Value {
@@ -100,6 +177,15 @@ fn feature_2_value(body: &Value) -> &Value {
         .iter()
         .find(|f| f["feature"]["name"] == "feature_2")
         .unwrap()["feature_state_value"]
+}
+
+fn flags_by_feature_name(body: &Value) -> BTreeMap<&str, &Value> {
+    body["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|flag| (flag["feature"]["name"].as_str().unwrap(), flag))
+        .collect()
 }
 
 #[rstest]
@@ -249,4 +335,52 @@ async fn test_post_identities_with_store_returns_503_without_syncing_when_enviro
     // Then
     response.assert_status(axum::http::StatusCode::SERVICE_UNAVAILABLE);
     assert!(identity_store.sync_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_post_identities_with_store_without_hash_key_returns_flags_of_server_without_store() {
+    // Given
+    let server_without_store = setup_test_server_with_environment(None, hashed_environment()).await;
+    let identity_store = Arc::new(RecordingIdentityStore::new(Vec::new(), Vec::new()));
+    let server_with_store =
+        setup_test_server_with_environment(Some(identity_store), hashed_environment()).await;
+
+    // When
+    let body_without_store =
+        post_identity(&server_without_store, &environment_1_api_key(), json!([])).await;
+    let body_with_store =
+        post_identity(&server_with_store, &environment_1_api_key(), json!([])).await;
+
+    // Then
+    assert_eq!(
+        flags_by_feature_name(&body_with_store),
+        flags_by_feature_name(&body_without_store)
+    );
+}
+
+#[rstest]
+#[case::multivariate("mv_feature")]
+#[case::percentage_split("feature_1")]
+#[tokio::test]
+async fn test_post_identities_with_store_hash_key_hashes_identity_with_it(
+    #[case] feature_name: &str,
+) {
+    // Given
+    let expected_value = engine_feature_value(feature_name, Some(HASH_KEY));
+    // The default key gives another value, so ignoring the hash key fails this test
+    assert_ne!(expected_value, engine_feature_value(feature_name, None));
+    let mut identity_store = RecordingIdentityStore::new(Vec::new(), Vec::new());
+    identity_store.traits.hash_key = Some(HASH_KEY.to_string());
+    let server =
+        setup_test_server_with_environment(Some(Arc::new(identity_store)), hashed_environment())
+            .await;
+
+    // When
+    let body = post_identity(&server, &environment_1_api_key(), json!([])).await;
+
+    // Then
+    assert_eq!(
+        flags_by_feature_name(&body)[feature_name]["feature_state_value"],
+        expected_value
+    );
 }
