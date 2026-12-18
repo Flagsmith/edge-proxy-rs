@@ -15,9 +15,6 @@ pub trait IdentityStore: Send + Sync {
 pub struct IdentityTraits {
     pub traits: Vec<TraitModel>,
     pub system_traits: Vec<TraitModel>,
-    /// Key to hash the identity with for multivariate values and percentage
-    /// splits. `None` or an empty key keeps the default,
-    /// `{environment_key}_{identifier}`.
     pub hash_key: Option<String>,
 }
 

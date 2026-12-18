@@ -147,9 +147,6 @@ fn hashed_environment() -> Value {
     environment
 }
 
-/// The value the engine gives `identity_1` in `hashed_environment` for
-/// `feature_name` when hashed with `hash_key`, or with the default key when
-/// `None`.
 fn engine_feature_value(feature_name: &str, hash_key: Option<&str>) -> Value {
     let environment: Environment = serde_json::from_value(hashed_environment()).unwrap();
     let context = environment_to_context(environment.to_flagsmith_environment());
