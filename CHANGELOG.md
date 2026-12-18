@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.10.0](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.9.0...v0.10.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* `IdentityTraits` has a new `hash_key` field.
+
+### Features
+
+* Add an identity tracker hook ([#64](https://github.com/Flagsmith/edge-proxy-rs/issues/64)) ([638853c](https://github.com/Flagsmith/edge-proxy-rs/commit/638853c6f66b84e37ebcf36eaa2817c561b82dca))
+* let the identity store choose the identity hash key ([#66](https://github.com/Flagsmith/edge-proxy-rs/issues/66)) ([f2517f7](https://github.com/Flagsmith/edge-proxy-rs/commit/f2517f7fca5ba092b1431f58497bfce6111afb5e))
+
+
+### Dependency Updates
+
+* Update base images from bookworm (12) to trixie (13) ([#67](https://github.com/Flagsmith/edge-proxy-rs/issues/67)) ([170f74d](https://github.com/Flagsmith/edge-proxy-rs/commit/170f74d289fa89c893034adf8bcdbdd3b69522ca))
+
 ## [0.9.0](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.8.0...v0.9.0) (2026-12-17)
 
 
