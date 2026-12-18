@@ -20,7 +20,7 @@ COPY src ./src
 RUN cargo build --release --bin edge-proxy
 
 # Runtime stage
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 WORKDIR /app
 
