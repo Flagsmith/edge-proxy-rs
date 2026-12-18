@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.10.0...v0.10.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **edge-proxy:** bump the Rust flag engine to 0.7.2 ([#68](https://github.com/Flagsmith/edge-proxy-rs/issues/68)) ([84da250](https://github.com/Flagsmith/edge-proxy-rs/commit/84da25078a82db389a990d71387765770a9b9956))
+
 ## [0.10.0](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.9.0...v0.10.0) (2026-12-18)
 
 
