@@ -499,7 +499,11 @@ impl EnvironmentService {
 
         let mut context_with_identity =
             add_identity_to_context(&context, identifier, &flagsmith_traits);
-        if let (Some(hash_key), Some(identity)) = (hash_key, &mut context_with_identity.identity) {
+        // The engine hashes an empty key inconsistently, so treat it as no key
+        if let (Some(hash_key), Some(identity)) = (
+            hash_key.filter(|hash_key| !hash_key.is_empty()),
+            &mut context_with_identity.identity,
+        ) {
             identity.key = hash_key.to_string();
         }
 
