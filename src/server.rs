@@ -66,8 +66,7 @@ impl Server {
         self
     }
 
-    /// Tells `tracker` about each served identity request, with the flags
-    /// it served.
+    /// Gives `tracker` the flags, user traits, and matched project segment IDs for each served identity.
     pub fn identity_tracker(mut self, tracker: Arc<dyn IdentityTracker>) -> Self {
         self.hooks.identity_tracker = Some(tracker);
         self
