@@ -2,12 +2,14 @@ use crate::cache::{EnvironmentsCache, LocalMemEnvironmentsCache};
 use crate::config::settings::AppSettings;
 use crate::environments::{EnvironmentIndex, EnvironmentKeys, EnvironmentSource};
 use crate::error::{EdgeProxyError, Result, error_chain};
-use crate::identities::{IdentityStore, IdentityTracker};
+use crate::identities::{IdentityStore, IdentityTracker, ServedIdentity};
 use crate::models::{APIFeatureState, IdentityResponse, IdentityWithTraits, TraitModel};
 use crate::services::feature_utils::filter_out_server_key_only_flag_results;
 use chrono::{DateTime, Utc};
 use flagsmith_flag_engine::engine::get_evaluation_result;
-use flagsmith_flag_engine::engine_eval::{FlagResult, add_identity_to_context};
+use flagsmith_flag_engine::engine_eval::{
+    FlagResult, SegmentResult, SegmentSource, add_identity_to_context,
+};
 use flagsmith_flag_engine::identities::Trait as FlagsmithTrait;
 use reqwest::header::HeaderMap;
 use reqwest::{Client, Url};
@@ -415,60 +417,63 @@ impl EnvironmentService {
         environment_key: &str,
     ) -> Result<IdentityResponse> {
         let keys = self.resolve_key(environment_key)?;
-        let response = match &self.identity_store {
-            None => {
-                self.evaluate_identity(
-                    &keys,
-                    environment_key,
-                    &identity.identifier,
-                    &identity.traits,
-                    &[],
-                    None,
-                )
-                .await?
-            }
-            Some(identity_store) => {
-                self.evaluate_with_identity_store(
-                    identity_store.as_ref(),
-                    &keys,
-                    environment_key,
-                    identity,
-                )
-                .await?
-            }
+        let stored = if let Some(store) = &self.identity_store {
+            let environment = self
+                .cache
+                .get_environment(&keys.client_key)
+                .await
+                .ok_or_else(|| {
+                    EdgeProxyError::ServiceUnavailable("Environment not loaded".to_string())
+                })?;
+            Some(
+                store
+                    .sync_traits(&environment, identity, keys.key_type(environment_key))
+                    .await,
+            )
+        } else {
+            None
         };
+        let (traits, system_traits, hash_key) = match &stored {
+            Some(stored) => (
+                stored.traits.as_slice(),
+                stored.system_traits.as_slice(),
+                stored.hash_key.as_deref(),
+            ),
+            None => (identity.traits.as_slice(), &[][..], None),
+        };
+        let (response, segments) = self
+            .evaluate_identity(
+                &keys,
+                environment_key,
+                &identity.identifier,
+                traits,
+                system_traits,
+                hash_key,
+            )
+            .await?;
+
         if let Some(identity_tracker) = &self.identity_tracker {
-            identity_tracker.track(&keys.client_key, &identity.identifier, &response.flags);
+            let tracked_traits: Vec<_> = traits
+                .iter()
+                .filter(|t| !t.trait_value.is_null())
+                .cloned()
+                .collect();
+            let mut segment_ids: Vec<_> = segments
+                .into_iter()
+                .filter(|segment| segment.metadata.source == SegmentSource::Api)
+                .filter_map(|segment| segment.metadata.segment_id)
+                .map(|id| i64::from(id as u32)) // The engine stores unsigned project IDs as i32.
+                .collect();
+            segment_ids.sort_unstable();
+            identity_tracker.track(&ServedIdentity {
+                client_key: &keys.client_key,
+                identifier: &identity.identifier,
+                flags: &response.flags,
+                traits: &tracked_traits,
+                segment_ids: &segment_ids,
+            });
         }
         Ok(response)
-    }
-
-    async fn evaluate_with_identity_store(
-        &self,
-        identity_store: &dyn IdentityStore,
-        keys: &EnvironmentKeys,
-        environment_key: &str,
-        identity: &IdentityWithTraits,
-    ) -> Result<IdentityResponse> {
-        let environment = self
-            .cache
-            .get_environment(&keys.client_key)
-            .await
-            .ok_or_else(|| {
-                EdgeProxyError::ServiceUnavailable("Environment not loaded".to_string())
-            })?;
-        let traits = identity_store
-            .sync_traits(&environment, identity, keys.key_type(environment_key))
-            .await;
-        self.evaluate_identity(
-            keys,
-            environment_key,
-            &identity.identifier,
-            &traits.traits,
-            &traits.system_traits,
-            traits.hash_key.as_deref(),
-        )
-        .await
     }
 
     async fn evaluate_identity(
@@ -479,7 +484,7 @@ impl EnvironmentService {
         traits: &[TraitModel],
         system_traits: &[TraitModel],
         hash_key: Option<&str>,
-    ) -> Result<IdentityResponse> {
+    ) -> Result<(IdentityResponse, Vec<SegmentResult>)> {
         // Get pre-computed context from cache
         let context = self
             .cache
@@ -517,10 +522,13 @@ impl EnvironmentService {
             }
         }
 
-        Ok(IdentityResponse {
-            flags: flag_results.iter().map(Into::into).collect(),
-            traits: traits.iter().map(|t| t.to_response_json()).collect(),
-        })
+        Ok((
+            IdentityResponse {
+                flags: flag_results.iter().map(Into::into).collect(),
+                traits: traits.iter().map(|t| t.to_response_json()).collect(),
+            },
+            evaluation_result.segments,
+        ))
     }
 
     pub async fn poll_environments(self: Arc<Self>) {
