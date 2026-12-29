@@ -1,6 +1,6 @@
 use crate::cache::{EnvironmentsCache, LocalMemEnvironmentsCache};
 use crate::config::settings::AppSettings;
-use crate::environments::{EnvironmentIndex, EnvironmentKeys, EnvironmentSource};
+use crate::environments::{DocumentSource, EnvironmentIndex, EnvironmentKeys, EnvironmentSource};
 use crate::error::{EdgeProxyError, Result, error_chain};
 use crate::identities::{IdentityStore, IdentityTracker};
 use crate::models::{APIFeatureState, IdentityResponse, IdentityWithTraits, TraitModel};
@@ -11,6 +11,7 @@ use flagsmith_flag_engine::engine_eval::{FlagResult, add_identity_to_context};
 use flagsmith_flag_engine::identities::Trait as FlagsmithTrait;
 use reqwest::header::HeaderMap;
 use reqwest::{Client, Url};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -29,6 +30,7 @@ pub struct EnvironmentService {
     identity_store: Option<Arc<dyn IdentityStore>>,
     identity_tracker: Option<Arc<dyn IdentityTracker>>,
     environment_source: Option<Arc<dyn EnvironmentSource>>,
+    document_source: Option<Arc<dyn DocumentSource>>,
 }
 
 impl EnvironmentService {
@@ -51,6 +53,7 @@ impl EnvironmentService {
             identity_store: None,
             identity_tracker: None,
             environment_source: None,
+            document_source: None,
         }
     }
 
@@ -80,13 +83,43 @@ impl EnvironmentService {
         self
     }
 
-    pub async fn refresh_environment_caches(&self) -> bool {
-        // Sync first so an environment added by the environment source gets
-        // its document fetched in the same pass.
-        let mut all_success = self.sync_environment_source().await;
+    pub fn with_document_source(mut self, document_source: Arc<dyn DocumentSource>) -> Self {
+        self.document_source = Some(document_source);
+        self
+    }
 
-        for keys in self.environments.snapshot() {
-            match self.fetch_environment(&keys).await {
+    pub async fn refresh_environment_caches(&self) -> bool {
+        let mut all_success = self.sync_environment_source().await;
+        let environments = self.environments.snapshot();
+        let mut documents = HashMap::new();
+        let mut document_source_failed = false;
+
+        if let Some(source) = &self.document_source {
+            let client_keys: Vec<_> = environments
+                .iter()
+                .map(|keys| keys.client_key.as_str())
+                .collect();
+            match source.documents(&client_keys).await {
+                Ok(fetched) => documents = fetched,
+                Err(e) => {
+                    error!(error = %error_chain(e.as_ref()), "Failed to fetch documents from the document source");
+                    document_source_failed = true;
+                    all_success = false;
+                }
+            }
+        }
+
+        for keys in environments {
+            let document = match documents.remove(&keys.client_key) {
+                Some(document) => Ok(Arc::unwrap_or_clone(document)),
+                None if document_source_failed
+                    && self.cache.get_environment(&keys.client_key).await.is_some() =>
+                {
+                    continue;
+                }
+                None => self.fetch_environment(&keys).await,
+            };
+            match document {
                 Ok(document) => {
                     let changed = self.cache.put_environment(&keys.client_key, document).await;
 

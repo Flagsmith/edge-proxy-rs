@@ -1,6 +1,6 @@
 use crate::config::AppSettings;
 use crate::config::logging::subscriber;
-use crate::environments::EnvironmentSource;
+use crate::environments::{DocumentSource, EnvironmentSource};
 use crate::identities::{IdentityStore, IdentityTracker};
 use crate::routes::{Hooks, create_router_with_hooks};
 use crate::usage::UsageTracker;
@@ -77,6 +77,12 @@ impl Server {
     /// configured ones.
     pub fn environment_source(mut self, source: Arc<dyn EnvironmentSource>) -> Self {
         self.hooks.environment_source = Some(source);
+        self
+    }
+
+    /// Loads environment documents from `source` before falling back to HTTP.
+    pub fn document_source(mut self, source: Arc<dyn DocumentSource>) -> Self {
+        self.hooks.document_source = Some(source);
         self
     }
 

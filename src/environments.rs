@@ -4,6 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
+use serde_json::Value;
 
 use crate::config::settings::EnvironmentKeyPair;
 use crate::identities::EnvironmentKeyType;
@@ -58,6 +59,16 @@ pub trait EnvironmentSource: Send + Sync {
     /// keeps serving what it has. Keep each environment's server keys in a
     /// stable order, because a reordered list counts as a change.
     async fn environments(&self) -> anyhow::Result<Vec<EnvironmentKeys>>;
+}
+
+/// Supplies environment documents from an alternative backend.
+#[async_trait]
+pub trait DocumentSource: Send + Sync {
+    /// Called once per poll with the client keys of all served environments.
+    /// Omit a document to have the proxy fetch it over HTTP. Return an error
+    /// if the backend is unavailable: the poll fails, cached documents are
+    /// retained, and only uncached documents are fetched over HTTP.
+    async fn documents(&self, client_keys: &[&str]) -> anyhow::Result<HashMap<String, Arc<Value>>>;
 }
 
 /// What a `sync_to` call did, for logging and cache invalidation.
