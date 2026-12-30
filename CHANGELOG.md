@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.0](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.10.1...v0.11.0) (2026-12-30)
+
+
+### Features
+
+* **edge-proxy-rs:** add a hook for where environment documents come from ([#73](https://github.com/Flagsmith/edge-proxy-rs/issues/73)) ([f44415b](https://github.com/Flagsmith/edge-proxy-rs/commit/f44415b179ade72729cc11b8d7fb10167525afa2))
+
+
+### Dependency Updates
+
+* **Security:** Update the TLS stack to clear eight advisories ([#71](https://github.com/Flagsmith/edge-proxy-rs/issues/71)) ([148f168](https://github.com/Flagsmith/edge-proxy-rs/commit/148f1689c2f94097eda26477f76449ccecbe9c9e))
+
 ## [0.10.1](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.10.0...v0.10.1) (2026-12-18)
 
 
