@@ -1,6 +1,10 @@
+use async_trait::async_trait;
 use edge_proxy::config::settings::{AppSettings, EnvironmentKeyPair};
+use edge_proxy::environments::EnvironmentDocumentSource;
 use edge_proxy::services::EnvironmentService;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -131,4 +135,59 @@ async fn test_document_fetch_without_proxy_key_sends_no_x_proxy_key_header() {
             .iter()
             .all(|request| !request.headers.contains_key("X-Proxy-Key"))
     );
+}
+
+struct EmptyEnvironmentDocumentSource;
+
+#[async_trait]
+impl EnvironmentDocumentSource for EmptyEnvironmentDocumentSource {
+    async fn environment_documents(&self, _: &[&str]) -> HashMap<String, Arc<Value>> {
+        HashMap::new()
+    }
+}
+
+#[tokio::test]
+async fn an_omitted_document_retains_the_cached_copy_without_http() {
+    // Given
+    let upstream = MockServer::start().await;
+    let service = EnvironmentService::new(settings(
+        &upstream.uri(),
+        None,
+        vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
+    ))
+    .with_environment_document_source(Arc::new(EmptyEnvironmentDocumentSource));
+    let cached = document_body();
+    service
+        .cache
+        .put_environment(CLIENT_KEY, cached.clone())
+        .await;
+
+    // When
+    let refreshed = service.refresh_environment_caches().await;
+
+    // Then
+    assert!(refreshed);
+    assert!(service.last_updated_at.read().await.is_some());
+    assert_eq!(*service.get_environment(CLIENT_KEY).await.unwrap(), cached);
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_omitted_document_stays_unavailable_on_a_cold_start_without_http() {
+    // Given
+    let upstream = MockServer::start().await;
+    let service = EnvironmentService::new(settings(
+        &upstream.uri(),
+        None,
+        vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
+    ))
+    .with_environment_document_source(Arc::new(EmptyEnvironmentDocumentSource));
+
+    // When
+    let refreshed = service.refresh_environment_caches().await;
+
+    // Then
+    assert!(refreshed);
+    assert!(service.get_environment(CLIENT_KEY).await.is_err());
+    assert!(upstream.received_requests().await.unwrap().is_empty());
 }

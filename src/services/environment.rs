@@ -1,6 +1,8 @@
 use crate::cache::{EnvironmentsCache, LocalMemEnvironmentsCache};
 use crate::config::settings::AppSettings;
-use crate::environments::{EnvironmentIndex, EnvironmentKeys, EnvironmentSource};
+use crate::environments::{
+    EnvironmentDocumentSource, EnvironmentIndex, EnvironmentKeys, EnvironmentSource,
+};
 use crate::error::{EdgeProxyError, Result, error_chain};
 use crate::identities::{IdentityStore, IdentityTracker};
 use crate::models::{APIFeatureState, IdentityResponse, IdentityWithTraits, TraitModel};
@@ -29,6 +31,7 @@ pub struct EnvironmentService {
     identity_store: Option<Arc<dyn IdentityStore>>,
     identity_tracker: Option<Arc<dyn IdentityTracker>>,
     environment_source: Option<Arc<dyn EnvironmentSource>>,
+    environment_document_source: Option<Arc<dyn EnvironmentDocumentSource>>,
 }
 
 impl EnvironmentService {
@@ -51,6 +54,7 @@ impl EnvironmentService {
             identity_store: None,
             identity_tracker: None,
             environment_source: None,
+            environment_document_source: None,
         }
     }
 
@@ -80,13 +84,37 @@ impl EnvironmentService {
         self
     }
 
-    pub async fn refresh_environment_caches(&self) -> bool {
-        // Sync first so an environment added by the environment source gets
-        // its document fetched in the same pass.
-        let mut all_success = self.sync_environment_source().await;
+    pub fn with_environment_document_source(
+        mut self,
+        environment_document_source: Arc<dyn EnvironmentDocumentSource>,
+    ) -> Self {
+        self.environment_document_source = Some(environment_document_source);
+        self
+    }
 
-        for keys in self.environments.snapshot() {
-            match self.fetch_environment(&keys).await {
+    pub async fn refresh_environment_caches(&self) -> bool {
+        let mut all_success = self.sync_environment_source().await;
+        let environments = self.environments.snapshot();
+        let mut source_documents = if let Some(source) = &self.environment_document_source {
+            let client_keys: Vec<_> = environments
+                .iter()
+                .map(|keys| keys.client_key.as_str())
+                .collect();
+            Some(source.environment_documents(&client_keys).await)
+        } else {
+            None
+        };
+
+        for keys in environments {
+            let document = if let Some(documents) = &mut source_documents {
+                let Some(document) = documents.remove(&keys.client_key) else {
+                    continue;
+                };
+                Ok(Arc::unwrap_or_clone(document))
+            } else {
+                self.fetch_environment(&keys).await
+            };
+            match document {
                 Ok(document) => {
                     let changed = self.cache.put_environment(&keys.client_key, document).await;
 

@@ -5,7 +5,7 @@ pub mod health;
 pub mod identities;
 
 use crate::config::AppSettings;
-use crate::environments::EnvironmentSource;
+use crate::environments::{EnvironmentDocumentSource, EnvironmentSource};
 use crate::identities::{IdentityStore, IdentityTracker};
 use crate::middleware::{cors, usage};
 use crate::services::EnvironmentService;
@@ -28,6 +28,7 @@ pub(crate) struct Hooks {
     pub(crate) identity_store: Option<Arc<dyn IdentityStore>>,
     pub(crate) identity_tracker: Option<Arc<dyn IdentityTracker>>,
     pub(crate) environment_source: Option<Arc<dyn EnvironmentSource>>,
+    pub(crate) environment_document_source: Option<Arc<dyn EnvironmentDocumentSource>>,
     pub(crate) usage_tracker: Option<Arc<dyn UsageTracker>>,
 }
 
@@ -57,6 +58,10 @@ pub(crate) fn create_router_with_hooks(settings: AppSettings, hooks: Hooks) -> (
     }
     if let Some(environment_source) = hooks.environment_source {
         environment_service = environment_service.with_environment_source(environment_source);
+    }
+    if let Some(environment_document_source) = hooks.environment_document_source {
+        environment_service =
+            environment_service.with_environment_document_source(environment_document_source);
     }
     let state = AppState {
         usage: hooks.usage_tracker,
@@ -102,6 +107,69 @@ mod tests {
     use wiremock::MockServer;
 
     struct OneEnvironmentSource;
+
+    struct FakeEnvironmentDocumentSource;
+
+    #[async_trait]
+    impl EnvironmentDocumentSource for FakeEnvironmentDocumentSource {
+        async fn environment_documents(
+            &self,
+            client_keys: &[&str],
+        ) -> std::collections::HashMap<String, Arc<serde_json::Value>> {
+            assert_eq!(client_keys, ["config_client_key", "source_client_key"]);
+            client_keys
+                .iter()
+                .map(|key| {
+                    (
+                        key.to_string(),
+                        Arc::new(serde_json::json!({"api_key": key})),
+                    )
+                })
+                .collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_serves_documents_for_configured_and_discovered_environments_in_one_poll() {
+        // Given
+        let upstream = MockServer::start().await;
+        let settings = AppSettings {
+            api_url: upstream.uri(),
+            environment_key_pairs: vec![crate::config::settings::EnvironmentKeyPair {
+                client_side_key: "config_client_key".to_string(),
+                server_side_key: "ser.config_key".to_string(),
+            }],
+            ..AppSettings::default()
+        };
+        let hooks = Hooks {
+            environment_document_source: Some(Arc::new(FakeEnvironmentDocumentSource)),
+            environment_source: Some(Arc::new(OneEnvironmentSource)),
+            ..Hooks::default()
+        };
+        let (router, state) = create_router_with_hooks(settings, hooks);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+
+        // When
+        let refreshed = state.environments.refresh_environment_caches().await;
+        let proxy = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let response = reqwest::Client::new()
+            .get(format!("http://{address}{ENVIRONMENT_DOCUMENT_PATH}"))
+            .header("X-Environment-Key", "ser.source_key")
+            .send()
+            .await
+            .unwrap();
+
+        // Then
+        assert!(refreshed);
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            serde_json::json!({"api_key": "source_client_key"})
+        );
+        proxy.abort();
+        assert!(upstream.received_requests().await.unwrap().is_empty());
+    }
 
     #[async_trait]
     impl EnvironmentSource for OneEnvironmentSource {
