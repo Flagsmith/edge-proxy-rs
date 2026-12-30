@@ -5,7 +5,7 @@ pub mod health;
 pub mod identities;
 
 use crate::config::AppSettings;
-use crate::environments::{DocumentSource, EnvironmentSource};
+use crate::environments::{EnvironmentDocumentSource, EnvironmentSource};
 use crate::identities::{IdentityStore, IdentityTracker};
 use crate::middleware::{cors, usage};
 use crate::services::EnvironmentService;
@@ -28,7 +28,7 @@ pub(crate) struct Hooks {
     pub(crate) identity_store: Option<Arc<dyn IdentityStore>>,
     pub(crate) identity_tracker: Option<Arc<dyn IdentityTracker>>,
     pub(crate) environment_source: Option<Arc<dyn EnvironmentSource>>,
-    pub(crate) document_source: Option<Arc<dyn DocumentSource>>,
+    pub(crate) environment_document_source: Option<Arc<dyn EnvironmentDocumentSource>>,
     pub(crate) usage_tracker: Option<Arc<dyn UsageTracker>>,
 }
 
@@ -59,8 +59,9 @@ pub(crate) fn create_router_with_hooks(settings: AppSettings, hooks: Hooks) -> (
     if let Some(environment_source) = hooks.environment_source {
         environment_service = environment_service.with_environment_source(environment_source);
     }
-    if let Some(document_source) = hooks.document_source {
-        environment_service = environment_service.with_document_source(document_source);
+    if let Some(environment_document_source) = hooks.environment_document_source {
+        environment_service =
+            environment_service.with_environment_document_source(environment_document_source);
     }
     let state = AppState {
         usage: hooks.usage_tracker,
@@ -107,18 +108,16 @@ mod tests {
 
     struct OneEnvironmentSource;
 
-    #[derive(Default)]
-    struct BatchedDocumentSource(std::sync::atomic::AtomicUsize);
+    struct FakeEnvironmentDocumentSource;
 
     #[async_trait]
-    impl DocumentSource for BatchedDocumentSource {
-        async fn documents(
+    impl EnvironmentDocumentSource for FakeEnvironmentDocumentSource {
+        async fn environment_documents(
             &self,
             client_keys: &[&str],
-        ) -> anyhow::Result<std::collections::HashMap<String, Arc<serde_json::Value>>> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ) -> std::collections::HashMap<String, Arc<serde_json::Value>> {
             assert_eq!(client_keys, ["config_client_key", "source_client_key"]);
-            Ok(client_keys
+            client_keys
                 .iter()
                 .map(|key| {
                     (
@@ -126,7 +125,7 @@ mod tests {
                         Arc::new(serde_json::json!({"api_key": key})),
                     )
                 })
-                .collect())
+                .collect()
         }
     }
 
@@ -142,9 +141,8 @@ mod tests {
             }],
             ..AppSettings::default()
         };
-        let source = Arc::new(BatchedDocumentSource::default());
         let hooks = Hooks {
-            document_source: Some(source.clone()),
+            environment_document_source: Some(Arc::new(FakeEnvironmentDocumentSource)),
             environment_source: Some(Arc::new(OneEnvironmentSource)),
             ..Hooks::default()
         };
@@ -170,7 +168,6 @@ mod tests {
             serde_json::json!({"api_key": "source_client_key"})
         );
         proxy.abort();
-        assert_eq!(source.0.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert!(upstream.received_requests().await.unwrap().is_empty());
     }
 

@@ -63,12 +63,9 @@ pub trait EnvironmentSource: Send + Sync {
 
 /// Supplies environment documents from an alternative backend.
 #[async_trait]
-pub trait DocumentSource: Send + Sync {
+pub trait EnvironmentDocumentSource: Send + Sync {
     /// Called once per poll with the client keys of all served environments.
-    /// Omit a document to have the proxy fetch it over HTTP. Return an error
-    /// if the backend is unavailable: the poll fails, cached documents are
-    /// retained, and only uncached documents are fetched over HTTP.
-    async fn documents(&self, client_keys: &[&str]) -> anyhow::Result<HashMap<String, Arc<Value>>>;
+    async fn environment_documents(&self, client_keys: &[&str]) -> HashMap<String, Arc<Value>>;
 }
 
 /// What a `sync_to` call did, for logging and cache invalidation.

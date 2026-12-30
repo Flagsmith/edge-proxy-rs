@@ -1,11 +1,10 @@
 use async_trait::async_trait;
 use edge_proxy::config::settings::{AppSettings, EnvironmentKeyPair};
-use edge_proxy::environments::DocumentSource;
+use edge_proxy::environments::EnvironmentDocumentSource;
 use edge_proxy::services::EnvironmentService;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tracing_test::traced_test;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -138,89 +137,17 @@ async fn test_document_fetch_without_proxy_key_sends_no_x_proxy_key_header() {
     );
 }
 
-struct TestDocumentSource {
-    client_keys: Vec<&'static str>,
-    documents: Option<HashMap<String, Arc<Value>>>,
-}
+struct EmptyEnvironmentDocumentSource;
 
 #[async_trait]
-impl DocumentSource for TestDocumentSource {
-    async fn documents(&self, client_keys: &[&str]) -> anyhow::Result<HashMap<String, Arc<Value>>> {
-        assert_eq!(client_keys, self.client_keys);
-        self.documents
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("source unavailable"))
+impl EnvironmentDocumentSource for EmptyEnvironmentDocumentSource {
+    async fn environment_documents(&self, _: &[&str]) -> HashMap<String, Arc<Value>> {
+        HashMap::new()
     }
 }
 
 #[tokio::test]
-async fn configured_environment_serves_the_source_document_without_http() {
-    // Given
-    let upstream = MockServer::start().await;
-    let mut expected = document_body();
-    expected["name"] = json!("From document source");
-    let service = EnvironmentService::new(settings(
-        &upstream.uri(),
-        None,
-        vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
-    ))
-    .with_document_source(Arc::new(TestDocumentSource {
-        client_keys: vec![CLIENT_KEY],
-        documents: Some(HashMap::from([(
-            CLIENT_KEY.to_string(),
-            Arc::new(expected.clone()),
-        )])),
-    }));
-
-    // When
-    let refreshed = service.refresh_environment_caches().await;
-
-    // Then
-    assert!(refreshed);
-    assert_eq!(
-        *service.get_environment(CLIENT_KEY).await.unwrap(),
-        expected
-    );
-    assert!(upstream.received_requests().await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn a_document_missing_from_the_source_is_fetched_over_http() {
-    // Given
-    let upstream = MockServer::start().await;
-    mount_document(&upstream).await;
-    let service = EnvironmentService::new(settings(
-        &upstream.uri(),
-        None,
-        vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
-    ))
-    .with_document_source(Arc::new(TestDocumentSource {
-        client_keys: vec![CLIENT_KEY],
-        documents: Some(HashMap::new()),
-    }));
-    service
-        .cache
-        .put_environment(CLIENT_KEY, json!({"name": "Previously cached"}))
-        .await;
-
-    // When
-    let refreshed = service.refresh_environment_caches().await;
-
-    // Then
-    assert!(refreshed);
-    assert_eq!(
-        *service.get_environment(CLIENT_KEY).await.unwrap(),
-        document_body()
-    );
-    assert_eq!(
-        requests_to(&upstream, "/environment-document/").await.len(),
-        1
-    );
-}
-
-#[tokio::test]
-#[traced_test]
-async fn a_source_outage_preserves_cached_documents_without_refreshing_health() {
+async fn an_omitted_document_retains_the_cached_copy_without_http() {
     // Given
     let upstream = MockServer::start().await;
     let service = EnvironmentService::new(settings(
@@ -228,12 +155,7 @@ async fn a_source_outage_preserves_cached_documents_without_refreshing_health() 
         None,
         vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
     ))
-    .with_document_source(Arc::new(TestDocumentSource {
-        client_keys: vec![CLIENT_KEY],
-        documents: None,
-    }));
-    let previously_updated_at = chrono::Utc::now() - chrono::TimeDelta::minutes(10);
-    *service.last_updated_at.write().await = Some(previously_updated_at);
+    .with_environment_document_source(Arc::new(EmptyEnvironmentDocumentSource));
     let cached = document_body();
     service
         .cache
@@ -244,71 +166,28 @@ async fn a_source_outage_preserves_cached_documents_without_refreshing_health() 
     let refreshed = service.refresh_environment_caches().await;
 
     // Then
-    assert!(!refreshed);
-    assert_eq!(
-        *service.last_updated_at.read().await,
-        Some(previously_updated_at)
-    );
+    assert!(refreshed);
+    assert!(service.last_updated_at.read().await.is_some());
     assert_eq!(*service.get_environment(CLIENT_KEY).await.unwrap(), cached);
     assert!(upstream.received_requests().await.unwrap().is_empty());
-    logs_assert(|lines| {
-        let errors = lines
-            .iter()
-            .filter(|line| line.contains("Failed to fetch documents from the document source"))
-            .count();
-        if errors == 1 {
-            Ok(())
-        } else {
-            Err(format!(
-                "Expected one document source error, found {errors}"
-            ))
-        }
-    });
-    assert!(logs_contain("source unavailable"));
 }
 
 #[tokio::test]
-#[traced_test]
-async fn a_source_outage_still_loads_an_uncached_environment_over_http() {
+async fn an_omitted_document_stays_unavailable_on_a_cold_start_without_http() {
     // Given
     let upstream = MockServer::start().await;
-    mount_document(&upstream).await;
     let service = EnvironmentService::new(settings(
         &upstream.uri(),
         None,
-        vec![
-            environment_key_pair(CLIENT_KEY, SERVER_KEY),
-            environment_key_pair("cached_client_key", "ser.cached_key"),
-        ],
+        vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
     ))
-    .with_document_source(Arc::new(TestDocumentSource {
-        client_keys: vec!["cached_client_key", CLIENT_KEY],
-        documents: None,
-    }));
-    let cached = json!({"api_key": "cached_client_key"});
-    service
-        .cache
-        .put_environment("cached_client_key", cached.clone())
-        .await;
+    .with_environment_document_source(Arc::new(EmptyEnvironmentDocumentSource));
 
     // When
     let refreshed = service.refresh_environment_caches().await;
 
     // Then
-    assert!(!refreshed);
-    assert!(service.last_updated_at.read().await.is_none());
-    assert_eq!(
-        *service.get_environment(CLIENT_KEY).await.unwrap(),
-        document_body()
-    );
-    assert_eq!(
-        *service.get_environment("cached_client_key").await.unwrap(),
-        cached
-    );
-    let requests = requests_to(&upstream, "/environment-document/").await;
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].headers["X-Environment-Key"], SERVER_KEY);
-    assert!(logs_contain(
-        "Failed to fetch documents from the document source"
-    ));
+    assert!(refreshed);
+    assert!(service.get_environment(CLIENT_KEY).await.is_err());
+    assert!(upstream.received_requests().await.unwrap().is_empty());
 }
