@@ -117,6 +117,76 @@ async fn test_get_flags_single_feature_server_key_only_returns_404() {
     assert_eq!(body["message"], "feature 'feature_3' not found");
 }
 
+#[rstest]
+#[case::project_on(None, true, false)]
+#[case::environment_off(Some(false), true, true)]
+#[case::environment_on(Some(true), false, false)]
+#[tokio::test]
+async fn test_disabled_flag_visibility_follows_environment_then_project(
+    #[case] environment_setting: Option<bool>,
+    #[case] project_setting: bool,
+    #[case] disabled_flag_visible: bool,
+    #[values(environment_1_api_key(), environment_1_server_key())] environment_key: String,
+    #[values("/api/v1/flags/", "/api/v1/identities/?identifier=test_identity")] endpoint: &str,
+) {
+    // Given
+    let mut environment = environment_1();
+    environment["project"]["hide_disabled_flags"] = json!(project_setting);
+    if let Some(setting) = environment_setting {
+        environment["hide_disabled_flags"] = json!(setting);
+    }
+    let server = setup_test_server_with_environment(environment).await;
+
+    // When
+    let response = server
+        .get(endpoint)
+        .add_header("X-Environment-Key", &environment_key)
+        .await;
+
+    // Then
+    response.assert_status_ok();
+    let body: serde_json::Value = response.json();
+    let flags = body
+        .as_array()
+        .or_else(|| body["flags"].as_array())
+        .unwrap();
+    let mut names: Vec<_> = flags
+        .iter()
+        .map(|flag| flag["feature"]["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    let expected: &[&str] = if !disabled_flag_visible {
+        &["feature_2"]
+    } else if environment_key == environment_1_server_key() {
+        &["feature_1", "feature_2", "feature_3"]
+    } else {
+        &["feature_1", "feature_2"]
+    };
+    assert_eq!(names, expected);
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_hidden_disabled_flag_is_not_found_by_name(
+    #[values(environment_1_api_key(), environment_1_server_key())] environment_key: String,
+) {
+    // Given
+    let mut environment = environment_1();
+    environment["project"]["hide_disabled_flags"] = json!(true);
+    let server = setup_test_server_with_environment(environment).await;
+
+    // When
+    let response = server
+        .get("/api/v1/flags/?feature=feature_1")
+        .add_header("X-Environment-Key", &environment_key)
+        .await;
+
+    // Then
+    response.assert_status(axum::http::StatusCode::NOT_FOUND);
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["message"], "feature 'feature_1' not found");
+}
+
 #[tokio::test]
 async fn test_get_flags_unknown_key() {
     // Given
@@ -173,6 +243,7 @@ async fn test_get_flags__segment_needing_identity__returns_environment_default()
 async fn test_get_flags__segment_depending_on_flag__returns_segment_override() {
     // Given
     let mut environment = environment_1();
+    environment["project"]["hide_disabled_flags"] = json!(true);
     environment["project"]["segments"] = json!([{
         "id": 2,
         "name": "feature_2_on",
@@ -250,7 +321,9 @@ async fn test_post_identity_with_override(
     #[values(environment_1_api_key(), environment_1_server_key())] environment_key: String,
 ) {
     // Given
-    let server = setup_test_server().await;
+    let mut environment = environment_1();
+    environment["project"]["hide_disabled_flags"] = json!(true);
+    let server = setup_test_server_with_environment(environment).await;
     let identity_data = json!({
         "identifier": "overridden-id",
         "traits": []
@@ -354,31 +427,20 @@ async fn test_get_identities(#[case] environment_key: String, #[case] expected_f
 #[tokio::test]
 async fn test_get_environment_document() {
     // Given
-    let settings = AppSettings {
-        environment_key_pairs: vec![EnvironmentKeyPair {
-            server_side_key: "ser.test_key".to_string(),
-            client_side_key: "client_key".to_string(),
-        }],
-        ..AppSettings::new()
-    };
-    let (app, state) = create_router(settings, None);
-    state
-        .environments
-        .cache
-        .put_environment("client_key", environment_1())
-        .await;
-    let server = TestServer::new(app).unwrap();
+    let mut environment = environment_1();
+    environment["project"]["hide_disabled_flags"] = json!(true);
+    let server = setup_test_server_with_environment(environment.clone()).await;
 
     // When
     let response = server
         .get("/api/v1/environment-document")
-        .add_header("X-Environment-Key", "ser.test_key")
+        .add_header("X-Environment-Key", environment_1_server_key())
         .await;
 
     // Then
     response.assert_status_ok();
     let body: serde_json::Value = response.json();
-    assert_eq!(body["api_key"], environment_1_api_key());
+    assert_eq!(body, environment);
 }
 
 #[tokio::test]
