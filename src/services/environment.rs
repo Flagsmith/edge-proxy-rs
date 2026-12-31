@@ -535,19 +535,28 @@ impl EnvironmentService {
 
         let mut flag_results: Vec<FlagResult> = evaluation_result.flags.into_values().collect();
 
-        // Filter out server-key-only features if using client key
+        let document = self
+            .cache
+            .get_environment(&keys.client_key)
+            .await
+            .ok_or_else(|| {
+                EdgeProxyError::ServiceUnavailable("Environment not loaded".to_string())
+            })?;
+
         if environment_key == keys.client_key {
-            // Get server_key_only_feature_ids from cached document
-            if let Some(document) = self.cache.get_environment(&keys.client_key).await {
-                let server_key_only_ids = Self::extract_server_key_only_ids(&document);
-                flag_results =
-                    filter_out_server_key_only_flag_results(flag_results, &server_key_only_ids);
-            }
+            let server_key_only_ids = Self::extract_server_key_only_ids(&document);
+            flag_results =
+                filter_out_server_key_only_flag_results(flag_results, &server_key_only_ids);
         }
 
+        let response_traits = if document["hide_sensitive_data"] == true {
+            Vec::new()
+        } else {
+            traits.iter().map(|t| t.to_response_json()).collect()
+        };
         Ok(IdentityResponse {
             flags: flag_results.iter().map(Into::into).collect(),
-            traits: traits.iter().map(|t| t.to_response_json()).collect(),
+            traits: response_traits,
         })
     }
 

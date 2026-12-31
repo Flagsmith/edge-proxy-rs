@@ -315,6 +315,33 @@ async fn test_get_identities_with_store_syncs_traits_once_with_key_type(
     );
 }
 
+#[rstest]
+#[tokio::test]
+async fn test_get_identities_hides_sensitive_stored_traits(
+    #[values(environment_1_api_key(), environment_1_server_key())] environment_key: String,
+) {
+    // Given
+    let mut environment = environment_1();
+    environment["hide_sensitive_data"] = json!(true);
+    let identity_store = Arc::new(RecordingIdentityStore::new(
+        vec![trait_model("first_name", "test")],
+        vec![],
+    ));
+    let server = setup_test_server_with_environment(Some(identity_store), environment).await;
+
+    // When
+    let response = server
+        .get("/api/v1/identities/?identifier=identity_1")
+        .add_header("X-Environment-Key", environment_key)
+        .await;
+
+    // Then
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert_eq!(body["traits"], json!([]));
+    assert_eq!(feature_2_value(&body), "segment_override");
+}
+
 #[tokio::test]
 async fn test_post_identities_with_store_returns_503_without_syncing_when_environment_not_loaded() {
     // Given

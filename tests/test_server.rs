@@ -246,6 +246,40 @@ async fn test_post_identity_with_traits(
 
 #[rstest]
 #[tokio::test]
+async fn test_post_identity_hides_sensitive_traits_without_changing_flags(
+    #[values(environment_1_api_key(), environment_1_server_key())] environment_key: String,
+) {
+    // Given
+    let mut environment = environment_1();
+    environment["hide_sensitive_data"] = json!(true);
+    let server = setup_test_server_with_environment(environment).await;
+    let identity_data = json!({
+        "identifier": "test_identity",
+        "traits": [{"trait_key": "first_name", "trait_value": "test"}]
+    });
+
+    // When
+    let response = server
+        .post("/api/v1/identities/")
+        .add_header("X-Environment-Key", &environment_key)
+        .json(&identity_data)
+        .await;
+
+    // Then
+    response.assert_status_ok();
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["traits"], json!([]));
+    let flag = body["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|flag| flag["feature"]["name"] == "feature_2")
+        .unwrap();
+    assert_eq!(flag["feature_state_value"], "segment_override");
+}
+
+#[rstest]
+#[tokio::test]
 async fn test_post_identity_with_override(
     #[values(environment_1_api_key(), environment_1_server_key())] environment_key: String,
 ) {
