@@ -1,4 +1,19 @@
 use flagsmith_flag_engine::engine_eval::FlagResult;
+use serde_json::Value;
+
+pub fn should_hide_disabled_flags(document: &Value) -> bool {
+    document["hide_disabled_flags"]
+        .as_bool()
+        .or_else(|| document["project"]["hide_disabled_flags"].as_bool())
+        .unwrap_or(false)
+}
+
+pub fn filter_out_disabled_flag_results(flag_results: Vec<FlagResult>) -> Vec<FlagResult> {
+    flag_results
+        .into_iter()
+        .filter(|flag_result| flag_result.enabled)
+        .collect()
+}
 
 pub fn filter_out_server_key_only_flag_results(
     flag_results: Vec<FlagResult>,

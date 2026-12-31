@@ -6,7 +6,10 @@ use crate::environments::{
 use crate::error::{EdgeProxyError, Result, error_chain};
 use crate::identities::{IdentityStore, IdentityTracker};
 use crate::models::{APIFeatureState, IdentityResponse, IdentityWithTraits, TraitModel};
-use crate::services::feature_utils::filter_out_server_key_only_flag_results;
+use crate::services::feature_utils::{
+    filter_out_disabled_flag_results, filter_out_server_key_only_flag_results,
+    should_hide_disabled_flags,
+};
 use chrono::{DateTime, Utc};
 use flagsmith_flag_engine::engine::get_evaluation_result;
 use flagsmith_flag_engine::engine_eval::{FlagResult, add_identity_to_context};
@@ -393,6 +396,31 @@ impl EnvironmentService {
             .unwrap_or_default()
     }
 
+    async fn hide_flags(
+        &self,
+        mut flag_results: Vec<FlagResult>,
+        keys: &EnvironmentKeys,
+        environment_key: &str,
+    ) -> Result<Vec<FlagResult>> {
+        let document = self
+            .cache
+            .get_environment(&keys.client_key)
+            .await
+            .ok_or_else(|| {
+                EdgeProxyError::ServiceUnavailable("Environment not loaded".to_string())
+            })?;
+
+        if should_hide_disabled_flags(&document) {
+            flag_results = filter_out_disabled_flag_results(flag_results);
+        }
+        if environment_key == keys.client_key {
+            let server_key_only_ids = Self::extract_server_key_only_ids(&document);
+            flag_results =
+                filter_out_server_key_only_flag_results(flag_results, &server_key_only_ids);
+        }
+        Ok(flag_results)
+    }
+
     pub async fn get_flags_response_data(
         &self,
         environment_key: &str,
@@ -411,23 +439,13 @@ impl EnvironmentService {
         let evaluation_result = get_evaluation_result(&context);
 
         let mut flag_results: Vec<FlagResult> = evaluation_result.flags.into_values().collect();
-
         if let Some(name) = feature_name {
-            flag_results.retain(|fr| fr.name == name);
-            if flag_results.is_empty() {
-                return Err(EdgeProxyError::FeatureNotFound(name.to_string()));
-            }
+            flag_results.retain(|flag_result| flag_result.name == name);
         }
 
-        if environment_key == keys.client_key {
-            if let Some(document) = self.cache.get_environment(&keys.client_key).await {
-                let server_key_only_ids = Self::extract_server_key_only_ids(&document);
-                flag_results =
-                    filter_out_server_key_only_flag_results(flag_results, &server_key_only_ids);
-            }
-        }
-
-        // Check if specific feature was filtered out
+        let flag_results = self
+            .hide_flags(flag_results, &keys, environment_key)
+            .await?;
         if let Some(name) = feature_name {
             if flag_results.is_empty() {
                 return Err(EdgeProxyError::FeatureNotFound(name.to_string()));
@@ -533,17 +551,8 @@ impl EnvironmentService {
 
         let evaluation_result = get_evaluation_result(&context_with_identity);
 
-        let mut flag_results: Vec<FlagResult> = evaluation_result.flags.into_values().collect();
-
-        // Filter out server-key-only features if using client key
-        if environment_key == keys.client_key {
-            // Get server_key_only_feature_ids from cached document
-            if let Some(document) = self.cache.get_environment(&keys.client_key).await {
-                let server_key_only_ids = Self::extract_server_key_only_ids(&document);
-                flag_results =
-                    filter_out_server_key_only_flag_results(flag_results, &server_key_only_ids);
-            }
-        }
+        let flag_results = evaluation_result.flags.into_values().collect();
+        let flag_results = self.hide_flags(flag_results, keys, environment_key).await?;
 
         Ok(IdentityResponse {
             flags: flag_results.iter().map(Into::into).collect(),
