@@ -396,29 +396,21 @@ impl EnvironmentService {
             .unwrap_or_default()
     }
 
-    async fn hide_flags(
-        &self,
+    fn hide_flags(
         mut flag_results: Vec<FlagResult>,
+        document: &serde_json::Value,
         keys: &EnvironmentKeys,
         environment_key: &str,
-    ) -> Result<Vec<FlagResult>> {
-        let document = self
-            .cache
-            .get_environment(&keys.client_key)
-            .await
-            .ok_or_else(|| {
-                EdgeProxyError::ServiceUnavailable("Environment not loaded".to_string())
-            })?;
-
-        if should_hide_disabled_flags(&document) {
+    ) -> Vec<FlagResult> {
+        if should_hide_disabled_flags(document) {
             flag_results = filter_out_disabled_flag_results(flag_results);
         }
         if environment_key == keys.client_key {
-            let server_key_only_ids = Self::extract_server_key_only_ids(&document);
+            let server_key_only_ids = Self::extract_server_key_only_ids(document);
             flag_results =
                 filter_out_server_key_only_flag_results(flag_results, &server_key_only_ids);
         }
-        Ok(flag_results)
+        flag_results
     }
 
     pub async fn get_flags_response_data(
@@ -443,9 +435,14 @@ impl EnvironmentService {
             flag_results.retain(|flag_result| flag_result.name == name);
         }
 
-        let flag_results = self
-            .hide_flags(flag_results, &keys, environment_key)
-            .await?;
+        let document = self
+            .cache
+            .get_environment(&keys.client_key)
+            .await
+            .ok_or_else(|| {
+                EdgeProxyError::ServiceUnavailable("Environment not loaded".to_string())
+            })?;
+        let flag_results = Self::hide_flags(flag_results, &document, &keys, environment_key);
         if let Some(name) = feature_name {
             if flag_results.is_empty() {
                 return Err(EdgeProxyError::FeatureNotFound(name.to_string()));
@@ -551,12 +548,28 @@ impl EnvironmentService {
 
         let evaluation_result = get_evaluation_result(&context_with_identity);
 
-        let flag_results = evaluation_result.flags.into_values().collect();
-        let flag_results = self.hide_flags(flag_results, keys, environment_key).await?;
+        let document = self
+            .cache
+            .get_environment(&keys.client_key)
+            .await
+            .ok_or_else(|| {
+                EdgeProxyError::ServiceUnavailable("Environment not loaded".to_string())
+            })?;
+        let flag_results = Self::hide_flags(
+            evaluation_result.flags.into_values().collect(),
+            &document,
+            keys,
+            environment_key,
+        );
 
+        let response_traits = if document["hide_sensitive_data"] == true {
+            Vec::new()
+        } else {
+            traits.iter().map(|t| t.to_response_json()).collect()
+        };
         Ok(IdentityResponse {
             flags: flag_results.iter().map(Into::into).collect(),
-            traits: traits.iter().map(|t| t.to_response_json()).collect(),
+            traits: response_traits,
         })
     }
 
