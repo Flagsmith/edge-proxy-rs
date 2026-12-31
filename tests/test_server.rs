@@ -317,7 +317,7 @@ async fn test_post_identity_with_traits(
 
 #[rstest]
 #[tokio::test]
-async fn test_post_identity_hides_sensitive_traits_without_changing_flags(
+async fn test_post_identity__hide_sensitive_data_on__returns_no_traits_and_same_flags(
     #[values(environment_1_api_key(), environment_1_server_key())] environment_key: String,
 ) {
     // Given

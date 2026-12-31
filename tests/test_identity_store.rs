@@ -1,3 +1,5 @@
+#![allow(non_snake_case)]
+
 mod fixtures;
 
 use async_trait::async_trait;
@@ -317,7 +319,7 @@ async fn test_get_identities_with_store_syncs_traits_once_with_key_type(
 
 #[rstest]
 #[tokio::test]
-async fn test_get_identities_hides_sensitive_stored_traits(
+async fn test_get_identities__hide_sensitive_data_on__returns_no_stored_traits(
     #[values(environment_1_api_key(), environment_1_server_key())] environment_key: String,
 ) {
     // Given
