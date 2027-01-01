@@ -1,4 +1,11 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>Flagsmith/renovate-config:security-only"]
+  "extends": ["github>Flagsmith/renovate-config:security-only"],
+  "packageRules": [
+    {
+      "matchPackageNames": ["flagsmith-flag-engine"],
+      "enabled": true,
+      "rangeStrategy": "bump"
+    }
+  ]
 }
