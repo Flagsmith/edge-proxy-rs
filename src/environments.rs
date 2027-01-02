@@ -52,17 +52,15 @@ impl EnvironmentKeys {
 /// Supplies environments on demand or lists environments to serve eagerly.
 #[async_trait]
 pub trait EnvironmentSource: Send + Sync {
-    /// An environment missing from the list stops being served, so return
-    /// an error when the full list is not known: on an error the proxy
-    /// keeps serving what it has. Keep each environment's server keys in a
-    /// stable order, because a reordered list counts as a change.
-    async fn environments(&self) -> anyhow::Result<Vec<EnvironmentKeys>> {
-        Ok(Vec::new())
-    }
+    /// List previously found environments as well as any served eagerly.
+    /// A found environment missing from this list stops being served. Return
+    /// an error if the full list is unknown so the proxy retains its cache.
+    /// Keep server keys in stable order to avoid spurious changes.
+    async fn environments(&self) -> anyhow::Result<Vec<EnvironmentKeys>>;
 
-    /// Find an environment by its client or active server key. Return an error
-    /// if the source cannot tell whether the key exists. The proxy refreshes
-    /// on-demand environments by looking them up again by client key.
+    /// Find an environment by its client or active server key. Remember it
+    /// for subsequent calls to `environments`. Return an error if the source
+    /// cannot tell whether the key exists.
     async fn find_environment(
         &self,
         _key: &str,

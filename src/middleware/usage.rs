@@ -151,19 +151,39 @@ mod tests {
     struct OnDemandSource {
         documents: Mutex<Vec<(crate::environments::EnvironmentKeys, Value)>>,
         lookups: Mutex<Vec<String>>,
+        found: Mutex<std::collections::HashSet<String>>,
+        batches: Mutex<Vec<Vec<String>>>,
         unavailable: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait::async_trait]
     impl crate::environments::EnvironmentSource for OnDemandSource {
+        async fn environments(&self) -> anyhow::Result<Vec<crate::environments::EnvironmentKeys>> {
+            anyhow::ensure!(
+                !self.unavailable.load(std::sync::atomic::Ordering::Relaxed),
+                "Cannot list loaded environments"
+            );
+            let found = self.found.lock();
+            Ok(self
+                .documents
+                .lock()
+                .iter()
+                .filter(|(keys, _)| found.contains(&keys.client_key))
+                .map(|(keys, _)| keys.clone())
+                .collect())
+        }
+
         async fn find_environment(
             &self,
             key: &str,
         ) -> anyhow::Result<Option<(crate::environments::EnvironmentKeys, Value)>> {
             self.lookups.lock().push(key.to_string());
             tokio::task::yield_now().await;
-            anyhow::ensure!(!self.unavailable.load(std::sync::atomic::Ordering::Relaxed));
-            Ok(self
+            if self.unavailable.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(anyhow::anyhow!("Database permission denied")
+                    .context("Cannot look up environment"));
+            }
+            let result = self
                 .documents
                 .lock()
                 .iter()
@@ -174,7 +194,11 @@ mod tests {
                             .iter()
                             .any(|server| server.key == key && server.is_valid())
                 })
-                .cloned())
+                .cloned();
+            if let Some((keys, _)) = &result {
+                self.found.lock().insert(keys.client_key.clone());
+            }
+            Ok(result)
         }
     }
 
@@ -240,6 +264,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refresh_batches_documents_only_for_environments_that_have_loaded() {
+        // Given
+        let source = Arc::new(OnDemandSource::default());
+        source.add(CLIENT_KEY, SERVER_KEY);
+        source.add("second_client", "ser.second");
+        source.add("unrequested_client", "ser.unrequested");
+        let (app, state) = create_router_with_hooks(
+            AppSettings::default(),
+            Hooks {
+                environment_source: Some(source.clone()),
+                environment_document_source: Some(source.clone()),
+                ..Hooks::default()
+            },
+        );
+        let server = TestServer::new(app).unwrap();
+        for key in [SERVER_KEY, "second_client"] {
+            server
+                .get("/api/v1/flags")
+                .add_header("X-Environment-Key", key)
+                .await
+                .assert_status_ok();
+        }
+        source.lookups.lock().clear();
+
+        // When
+        let refreshed = state.environments.refresh_environment_caches().await;
+
+        // Then
+        assert!(refreshed);
+        assert!(source.lookups.lock().is_empty());
+        assert_eq!(*source.batches.lock(), [[CLIENT_KEY, "second_client"]]);
+        assert!(state.environments.resolve("unrequested_client").is_none());
+    }
+
+    #[tokio::test]
     async fn refresh_updates_flags_and_rejects_disabled_keys_and_deleted_environments() {
         // Given
         let source = Arc::new(OnDemandSource::default());
@@ -249,6 +308,7 @@ mod tests {
             AppSettings::default(),
             Hooks {
                 environment_source: Some(source.clone()),
+                environment_document_source: Some(source.clone()),
                 ..Hooks::default()
             },
         );
@@ -314,6 +374,7 @@ mod tests {
             AppSettings::default(),
             Hooks {
                 environment_source: Some(source.clone()),
+                environment_document_source: Some(source.clone()),
                 ..Hooks::default()
             },
         );
@@ -346,8 +407,13 @@ mod tests {
         cached.assert_status_ok();
         cold.assert_status(StatusCode::SERVICE_UNAVAILABLE);
         recovered.assert_status_ok();
-        assert!(logs_contain("Environment source refresh lookup failed"));
+        assert!(logs_contain(
+            "Failed to fetch environments from the environment source"
+        ));
         assert!(logs_contain("Environment source lookup failed"));
+        assert!(logs_contain(
+            "Cannot look up environment: Database permission denied"
+        ));
     }
 
     #[async_trait::async_trait]
@@ -356,8 +422,18 @@ mod tests {
             &self,
             client_keys: &[&str],
         ) -> std::collections::HashMap<String, Arc<Value>> {
-            assert!(client_keys.is_empty());
-            std::collections::HashMap::new()
+            self.batches
+                .lock()
+                .push(client_keys.iter().map(|key| key.to_string()).collect());
+            if self.unavailable.load(std::sync::atomic::Ordering::Relaxed) {
+                return std::collections::HashMap::new();
+            }
+            self.documents
+                .lock()
+                .iter()
+                .filter(|(keys, _)| client_keys.contains(&keys.client_key.as_str()))
+                .map(|(keys, document)| (keys.client_key.clone(), Arc::new(document.clone())))
+                .collect()
         }
     }
 

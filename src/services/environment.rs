@@ -16,7 +16,6 @@ use flagsmith_flag_engine::engine_eval::{FlagResult, add_identity_to_context};
 use flagsmith_flag_engine::identities::Trait as FlagsmithTrait;
 use reqwest::header::HeaderMap;
 use reqwest::{Client, Url};
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
@@ -32,7 +31,7 @@ pub struct EnvironmentService {
     pub settings: AppSettings,
     pub last_updated_at: Arc<RwLock<Option<DateTime<Utc>>>>,
     environments: EnvironmentIndex,
-    on_demand: Mutex<HashSet<String>>,
+    environment_update: Mutex<()>,
     identity_store: Option<Arc<dyn IdentityStore>>,
     identity_tracker: Option<Arc<dyn IdentityTracker>>,
     environment_source: Option<Arc<dyn EnvironmentSource>>,
@@ -56,7 +55,7 @@ impl EnvironmentService {
             settings,
             last_updated_at: Arc::new(RwLock::new(None)),
             environments,
-            on_demand: Mutex::default(),
+            environment_update: Mutex::default(),
             identity_store: None,
             identity_tracker: None,
             environment_source: None,
@@ -105,13 +104,13 @@ impl EnvironmentService {
             return Ok(());
         }
 
-        let mut on_demand = self.on_demand.lock().await;
+        let _update = self.environment_update.lock().await;
         if self.environments.contains(key) {
             return Ok(());
         }
 
-        let found = source.find_environment(key).await.map_err(|_| {
-            error!("Environment source lookup failed");
+        let found = source.find_environment(key).await.map_err(|e| {
+            error!(error = %error_chain(e.as_ref()), "Environment source lookup failed");
             EdgeProxyError::ServiceUnavailable("Environment source unavailable".to_string())
         })?;
         let Some((keys, document)) = found else {
@@ -124,21 +123,15 @@ impl EnvironmentService {
                 .any(|server_key| server_key.key == key && server_key.is_valid());
         if matches_key && self.can_serve(&keys) && !self.environments.conflicts(&keys) {
             self.cache.put_environment(&keys.client_key, document).await;
-            on_demand.insert(keys.client_key.clone());
             self.environments.insert(keys);
         }
         Ok(())
     }
 
     pub async fn refresh_environment_caches(&self) -> bool {
-        let mut on_demand = self.on_demand.lock().await;
-        let mut all_success = self.sync_environment_source(&mut on_demand).await;
-        let environments: Vec<_> = self
-            .environments
-            .snapshot()
-            .into_iter()
-            .filter(|keys| !on_demand.contains(&keys.client_key))
-            .collect();
+        let _update = self.environment_update.lock().await;
+        let mut all_success = self.sync_environment_source().await;
+        let environments = self.environments.snapshot();
         let mut source_documents = if let Some(source) = &self.environment_document_source {
             let client_keys: Vec<_> = environments
                 .iter()
@@ -188,11 +181,10 @@ impl EnvironmentService {
     /// Stop serving an environment: requests presenting any of its keys
     /// are rejected, and everything cached for it is cleared.
     pub async fn remove_environment(&self, environment_key: &str) {
-        let mut on_demand = self.on_demand.lock().await;
+        let _update = self.environment_update.lock().await;
         let Some(keys) = self.environments.remove(environment_key) else {
             return;
         };
-        on_demand.remove(&keys.client_key);
         self.cache.remove_environment(&keys.client_key).await;
         info!("Environment removed for key: {}", keys.client_key);
     }
@@ -202,7 +194,7 @@ impl EnvironmentService {
     /// current set untouched — an outage can never wipe the proxy. An
     /// environment is removed only when a successful answer no longer
     /// lists it.
-    async fn sync_environment_source(&self, on_demand: &mut HashSet<String>) -> bool {
+    async fn sync_environment_source(&self) -> bool {
         let Some(environment_source) = &self.environment_source else {
             return true;
         };
@@ -218,9 +210,8 @@ impl EnvironmentService {
             }
         };
 
-        let mut desired: Vec<EnvironmentKeys> = environments
+        let desired: Vec<EnvironmentKeys> = environments
             .into_iter()
-            .filter(|keys| !on_demand.contains(&keys.client_key))
             .filter(|keys| {
                 let usable = self.can_serve(keys);
                 if !usable {
@@ -232,31 +223,9 @@ impl EnvironmentService {
                 usable
             })
             .collect();
-        let mut all_success = true;
-        for client_key in on_demand.iter() {
-            match environment_source.find_environment(client_key).await {
-                Ok(Some((keys, document)))
-                    if keys.client_key == *client_key && self.can_serve(&keys) =>
-                {
-                    if !self.environments.conflicts(&keys) {
-                        self.cache.put_environment(client_key, document).await;
-                        desired.push(keys);
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    error!("Environment source refresh lookup failed");
-                    all_success = false;
-                    if let Some(keys) = self.resolve(client_key) {
-                        desired.push((*keys).clone());
-                    }
-                }
-            }
-        }
         let result = self.environments.sync_to(desired);
 
         for keys in &result.removed {
-            on_demand.remove(&keys.client_key);
             self.cache.remove_environment(&keys.client_key).await;
             info!(
                 "Environment removed by the environment source: {}",
@@ -271,7 +240,7 @@ impl EnvironmentService {
             );
         }
 
-        all_success
+        true
     }
 
     fn can_serve(&self, keys: &EnvironmentKeys) -> bool {
