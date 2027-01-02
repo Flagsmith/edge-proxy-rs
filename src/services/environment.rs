@@ -18,7 +18,7 @@ use reqwest::header::HeaderMap;
 use reqwest::{Client, Url};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, error, info, warn};
 
 /// Identifies the proxy to the Flagsmith API, which breaks usage down by
@@ -31,6 +31,7 @@ pub struct EnvironmentService {
     pub settings: AppSettings,
     pub last_updated_at: Arc<RwLock<Option<DateTime<Utc>>>>,
     environments: EnvironmentIndex,
+    environment_update: Mutex<()>,
     identity_store: Option<Arc<dyn IdentityStore>>,
     identity_tracker: Option<Arc<dyn IdentityTracker>>,
     environment_source: Option<Arc<dyn EnvironmentSource>>,
@@ -54,6 +55,7 @@ impl EnvironmentService {
             settings,
             last_updated_at: Arc::new(RwLock::new(None)),
             environments,
+            environment_update: Mutex::default(),
             identity_store: None,
             identity_tracker: None,
             environment_source: None,
@@ -77,8 +79,7 @@ impl EnvironmentService {
         self
     }
 
-    /// Serves the environments `environment_source` lists on top of the
-    /// statically configured ones.
+    /// Supplies additional environments to serve.
     pub fn with_environment_source(
         mut self,
         environment_source: Arc<dyn EnvironmentSource>,
@@ -95,7 +96,35 @@ impl EnvironmentService {
         self
     }
 
+    pub async fn load_if_unknown(&self, key: &str) -> Result<()> {
+        let Some(source) = &self.environment_source else {
+            return Ok(());
+        };
+        if self.environments.contains(key) {
+            return Ok(());
+        }
+
+        let _update = self.environment_update.lock().await;
+        if self.environments.contains(key) {
+            return Ok(());
+        }
+
+        let found = source.find_environment(key).await.map_err(|e| {
+            error!(error = %error_chain(e.as_ref()), "Environment source lookup failed");
+            EdgeProxyError::ServiceUnavailable("Environment source unavailable".to_string())
+        })?;
+        let Some((keys, document)) = found else {
+            return Ok(());
+        };
+        if self.can_serve(&keys) && !self.environments.is_protected(&keys) {
+            self.cache.put_environment(&keys.client_key, document).await;
+            self.environments.insert(keys);
+        }
+        Ok(())
+    }
+
     pub async fn refresh_environment_caches(&self) -> bool {
+        let _update = self.environment_update.lock().await;
         let mut all_success = self.sync_environment_source().await;
         let environments = self.environments.snapshot();
         let mut source_documents = if let Some(source) = &self.environment_document_source {
@@ -175,13 +204,10 @@ impl EnvironmentService {
             }
         };
 
-        // With a proxy key, documents are fetched by client-side key, so an
-        // environment needs no server-side key.
-        let has_proxy_key = self.settings.proxy_key.is_some();
         let desired: Vec<EnvironmentKeys> = environments
             .into_iter()
             .filter(|keys| {
-                let usable = has_proxy_key || keys.valid_server_key().is_some();
+                let usable = self.can_serve(keys);
                 if !usable {
                     debug!(
                         "Skipping environment {}: no usable server-side key",
@@ -211,6 +237,10 @@ impl EnvironmentService {
         true
     }
 
+    fn can_serve(&self, keys: &EnvironmentKeys) -> bool {
+        self.environment_document_source.is_some() || keys.valid_server_key().is_some()
+    }
+
     pub fn resolve(&self, environment_key: &str) -> Option<Arc<EnvironmentKeys>> {
         self.environments.resolve(environment_key)
     }
@@ -231,9 +261,9 @@ impl EnvironmentService {
 
         let mut rejection = None;
 
-        for upstream_environment_key in self.upstream_environment_keys(keys) {
+        for server_key in keys.server_keys.iter().filter(|key| key.is_valid()) {
             let fetched = match self
-                .fetch_document(upstream_environment_key, if_modified_since.clone())
+                .fetch_document(&server_key.key, if_modified_since.clone())
                 .await
             {
                 Ok(fetched) => fetched,
@@ -273,26 +303,6 @@ impl EnvironmentService {
         }))
     }
 
-    fn upstream_environment_keys<'a>(&self, keys: &'a EnvironmentKeys) -> Vec<&'a str> {
-        if self.settings.proxy_key.is_some() {
-            return vec![&keys.client_key];
-        }
-        keys.server_keys
-            .iter()
-            .filter(|server_key| server_key.is_valid())
-            .map(|server_key| server_key.key.as_str())
-            .collect()
-    }
-
-    fn environment_document_url(&self) -> String {
-        let path = if self.settings.proxy_key.is_some() {
-            "proxy/environment-document"
-        } else {
-            "environment-document"
-        };
-        format!("{}/{}/", self.settings.api_url, path)
-    }
-
     /// Fetch the (paginated) environment document for `environment_key`.
     /// Returns `Ok(None)` on 304 Not Modified.
     async fn fetch_document(
@@ -300,7 +310,7 @@ impl EnvironmentService {
         environment_key: &str,
         if_modified_since: Option<String>,
     ) -> Result<Option<serde_json::Value>> {
-        let mut next_url = self.environment_document_url();
+        let mut next_url = format!("{}/environment-document/", self.settings.api_url);
         let mut document: Option<serde_json::Value> = None;
         let started_at = Instant::now();
         let mut warned_slow = false;
@@ -312,9 +322,6 @@ impl EnvironmentService {
                 .client
                 .get(&next_url)
                 .header("X-Environment-Key", environment_key);
-            if let Some(proxy_key) = &self.settings.proxy_key {
-                request = request.header("X-Proxy-Key", proxy_key);
-            }
             // If-Modified-Since is meaningful only on the first request; the
             // upstream pagination cursor (page_id) drives subsequent fetches.
             if document.is_none() {

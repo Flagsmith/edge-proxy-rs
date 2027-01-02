@@ -12,7 +12,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const CLIENT_KEY: &str = "source_client_key";
 const SERVER_KEY: &str = "ser.source_key";
-const PROXY_KEY: &str = "pk.test_proxy_key";
 
 /// A list of environments, or the message of the error the source fails
 /// with.
@@ -115,16 +114,6 @@ async fn mount_document(mock_server: &MockServer, server_key: &str, client_key: 
     Mock::given(method("GET"))
         .and(path("/environment-document/"))
         .and(header("X-Environment-Key", server_key))
-        .respond_with(ResponseTemplate::new(200).set_body_json(document_body(client_key)))
-        .mount(mock_server)
-        .await;
-}
-
-async fn mount_proxy_document(mock_server: &MockServer, client_key: &str) {
-    Mock::given(method("GET"))
-        .and(path("/proxy/environment-document/"))
-        .and(header("X-Environment-Key", client_key))
-        .and(header("X-Proxy-Key", PROXY_KEY))
         .respond_with(ResponseTemplate::new(200).set_body_json(document_body(client_key)))
         .mount(mock_server)
         .await;
@@ -271,8 +260,7 @@ async fn test_server_key_rotation_stops_serving_the_old_key() {
 
 #[tokio::test]
 async fn test_environment_without_usable_keys_is_skipped_not_failed() {
-    // Given no proxy key, and a source listing a healthy environment and
-    // a brand-new one with no server-side keys yet
+    // Given a source listing a healthy environment and one without server-side keys
     let mock_server = MockServer::start().await;
     mount_document(&mock_server, SERVER_KEY, CLIENT_KEY).await;
     let keyless = EnvironmentKeys {
@@ -298,37 +286,8 @@ async fn test_environment_without_usable_keys_is_skipped_not_failed() {
 }
 
 #[tokio::test]
-async fn test_environment_without_server_keys_is_served_by_its_client_key_with_a_proxy_key() {
-    // Given a proxy key, and a source listing one environment with a
-    // server-side key and one with none
-    let mock_server = MockServer::start().await;
-    mount_proxy_document(&mock_server, CLIENT_KEY).await;
-    mount_proxy_document(&mock_server, "keyless_client").await;
-    let keyless = EnvironmentKeys {
-        client_key: "keyless_client".to_string(),
-        server_keys: vec![],
-    };
-    let service = EnvironmentService::new(AppSettings {
-        proxy_key: Some(PROXY_KEY.to_string()),
-        ..settings(&mock_server.uri(), vec![])
-    })
-    .with_environment_source(queued_source(vec![Ok(vec![
-        environment(CLIENT_KEY, SERVER_KEY),
-        keyless,
-    ])]));
-
-    // When
-    let all_success = service.refresh_environment_caches().await;
-
-    // Then both environments serve
-    assert!(all_success);
-    assert!(service.get_environment(CLIENT_KEY).await.is_ok());
-    assert!(service.get_environment("keyless_client").await.is_ok());
-}
-
-#[tokio::test]
 async fn test_environment_whose_only_key_is_deactivated_is_dropped() {
-    // Given no proxy key, and a served environment whose only key the
+    // Given a served environment whose only key the
     // source then reports as inactive
     let mock_server = MockServer::start().await;
     mount_document(&mock_server, SERVER_KEY, CLIENT_KEY).await;
@@ -349,68 +308,6 @@ async fn test_environment_whose_only_key_is_deactivated_is_dropped() {
         service.get_environment(SERVER_KEY).await,
         Err(EdgeProxyError::FlagsmithUnknownKey(_))
     ));
-    assert!(matches!(
-        service.get_environment(CLIENT_KEY).await,
-        Err(EdgeProxyError::FlagsmithUnknownKey(_))
-    ));
-}
-
-#[tokio::test]
-async fn test_environment_whose_only_server_key_is_deactivated_keeps_serving_its_client_key_with_a_proxy_key()
- {
-    // Given a proxy key, and a served environment whose only key the
-    // source then reports as inactive
-    let mock_server = MockServer::start().await;
-    mount_proxy_document(&mock_server, CLIENT_KEY).await;
-    let service = EnvironmentService::new(AppSettings {
-        proxy_key: Some(PROXY_KEY.to_string()),
-        ..settings(&mock_server.uri(), vec![])
-    })
-    .with_environment_source(queued_source(vec![
-        Ok(vec![environment(CLIENT_KEY, SERVER_KEY)]),
-        Ok(vec![deactivated_environment()]),
-    ]));
-    service.refresh_environment_caches().await;
-    assert!(service.get_environment(SERVER_KEY).await.is_ok());
-
-    // When
-    let all_success = service.refresh_environment_caches().await;
-
-    // Then the server-side key stops serving and the client-side key
-    // keeps serving
-    assert!(all_success);
-    assert!(matches!(
-        service.get_environment(SERVER_KEY).await,
-        Err(EdgeProxyError::FlagsmithUnknownKey(_))
-    ));
-    assert!(service.get_environment(CLIENT_KEY).await.is_ok());
-}
-
-#[tokio::test]
-async fn test_proxy_key_without_environment_source_never_calls_the_proxy_config_endpoint() {
-    // Given a proxy key, no installed source, and a proxy config endpoint
-    // that would list an environment
-    let mock_server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/proxy/config/"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
-            "client_side_key": CLIENT_KEY,
-            "server_side_keys": [{"key": SERVER_KEY, "active": true, "expires_at": null}],
-        }])))
-        .expect(0)
-        .mount(&mock_server)
-        .await;
-    mount_document(&mock_server, SERVER_KEY, CLIENT_KEY).await;
-    let service = EnvironmentService::new(AppSettings {
-        proxy_key: Some(PROXY_KEY.to_string()),
-        ..settings(&mock_server.uri(), vec![])
-    });
-
-    // When
-    service.refresh_environment_caches().await;
-
-    // Then the endpoint is never called and nothing is served
-    mock_server.verify().await;
     assert!(matches!(
         service.get_environment(CLIENT_KEY).await,
         Err(EdgeProxyError::FlagsmithUnknownKey(_))

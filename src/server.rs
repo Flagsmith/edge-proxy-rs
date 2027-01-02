@@ -73,8 +73,8 @@ impl Server {
         self
     }
 
-    /// Serves the environments `source` lists on top of the statically
-    /// configured ones.
+    /// Supplies environments on demand or from an eager list, in addition to
+    /// the statically configured environments.
     pub fn environment_source(mut self, source: Arc<dyn EnvironmentSource>) -> Self {
         self.hooks.environment_source = Some(source);
         self

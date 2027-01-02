@@ -103,10 +103,6 @@ pub struct AppSettings {
     #[serde(default, deserialize_with = "json_str_or_native")]
     #[validate(nested)]
     pub environment_key_pairs: Vec<EnvironmentKeyPair>,
-    /// When set, sent as `X-Proxy-Key` on environment document fetches.
-    #[serde(default)]
-    #[validate(length(min = 1))]
-    pub proxy_key: Option<String>,
     #[serde(default = "default_api_url")]
     pub api_url: String,
     #[serde(
@@ -154,7 +150,6 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             environment_key_pairs: vec![],
-            proxy_key: None,
             api_url: default_api_url(),
             api_poll_frequency_seconds: default_api_poll_frequency(),
             api_poll_timeout_seconds: default_api_poll_timeout(),
@@ -289,27 +284,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_config_with_empty_proxy_key_is_invalid() {
-        // Given an empty proxy_key, which would fail every environment
-        // document fetch
-        let settings: AppSettings = serde_json::from_str(r#"{"proxy_key": ""}"#).unwrap();
-
-        // Then
-        assert!(settings.validate().is_err());
-    }
-
-    #[test]
-    fn test_config_with_only_a_proxy_key_is_valid() {
-        // Given a config file that relies entirely on an environment source
-        let settings: AppSettings = serde_json::from_str(r#"{"proxy_key": "pk.secret"}"#).unwrap();
-
-        // Then
-        assert_eq!(settings.proxy_key.as_deref(), Some("pk.secret"));
-        assert!(settings.environment_key_pairs.is_empty());
-        assert!(settings.validate().is_ok());
-    }
-
-    #[test]
     fn test_config_without_environment_key_pairs_parses_to_empty_valid_set() {
         // Given a config file omitting environment_key_pairs entirely
         let settings: AppSettings = serde_json::from_str("{}").unwrap();
@@ -395,13 +369,13 @@ mod tests {
     #[test]
     fn test_env_raw_field_keeps_numeric_looking_value_as_string() {
         // Given
-        let vars = [("PROXY_KEY", "123")];
+        let vars = [("API_URL", "123")];
 
         // When
         let settings = settings_from(serde_json::json!({}), &vars).unwrap();
 
         // Then
-        assert_eq!(settings.proxy_key.as_deref(), Some("123"));
+        assert_eq!(settings.api_url, "123");
     }
 
     #[test]
@@ -435,13 +409,13 @@ mod tests {
     #[test]
     fn test_env_string_field_starting_with_brace_stays_a_string() {
         // Given
-        let vars = [("PROXY_KEY", "{abc")];
+        let vars = [("API_URL", "{abc")];
 
         // When
         let settings = settings_from(serde_json::json!({}), &vars).unwrap();
 
         // Then
-        assert_eq!(settings.proxy_key.as_deref(), Some("{abc"));
+        assert_eq!(settings.api_url, "{abc");
     }
 
     #[test]
@@ -521,14 +495,14 @@ mod tests {
     #[test]
     fn test_env_empty_values_are_ignored() {
         // Given
-        let config = serde_json::json!({"proxy_key": "pk.from-file"});
-        let vars = [("PROXY_KEY", ""), ("ENVIRONMENT_KEY_PAIRS", "")];
+        let config = serde_json::json!({"api_url": "https://file.example.com/api/v1"});
+        let vars = [("API_URL", ""), ("ENVIRONMENT_KEY_PAIRS", "")];
 
         // When
         let settings = settings_from(config, &vars).unwrap();
 
         // Then
-        assert_eq!(settings.proxy_key.as_deref(), Some("pk.from-file"));
+        assert_eq!(settings.api_url, "https://file.example.com/api/v1");
         assert!(settings.environment_key_pairs.is_empty());
     }
 
