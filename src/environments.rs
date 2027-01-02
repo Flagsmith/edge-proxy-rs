@@ -158,18 +158,6 @@ impl EnvironmentIndex {
         self.environment_keys_by_any_key.read().contains_key(key)
     }
 
-    pub(crate) fn conflicts(&self, keys: &EnvironmentKeys) -> bool {
-        let index = self.environment_keys_by_any_key.read();
-        self.is_protected(keys)
-            || std::iter::once(keys.client_key.as_str())
-                .chain(keys.server_keys.iter().map(|key| key.key.as_str()))
-                .any(|key| {
-                    index
-                        .get(key)
-                        .is_some_and(|current| current.client_key != keys.client_key)
-                })
-    }
-
     /// Insert or replace an environment's keys. Server keys the
     /// environment no longer has stop resolving.
     pub fn insert(&self, keys: EnvironmentKeys) {
@@ -245,7 +233,7 @@ impl EnvironmentIndex {
 
     /// True when the environment is statically configured, or any of its
     /// keys collides with a static environment's key namespace.
-    fn is_protected(&self, keys: &EnvironmentKeys) -> bool {
+    pub(crate) fn is_protected(&self, keys: &EnvironmentKeys) -> bool {
         self.protected.contains(&keys.client_key)
             || keys
                 .server_keys

@@ -116,12 +116,7 @@ impl EnvironmentService {
         let Some((keys, document)) = found else {
             return Ok(());
         };
-        let matches_key = key == keys.client_key
-            || keys
-                .server_keys
-                .iter()
-                .any(|server_key| server_key.key == key && server_key.is_valid());
-        if matches_key && self.can_serve(&keys) && !self.environments.conflicts(&keys) {
+        if self.can_serve(&keys) && !self.environments.is_protected(&keys) {
             self.cache.put_environment(&keys.client_key, document).await;
             self.environments.insert(keys);
         }
@@ -181,7 +176,6 @@ impl EnvironmentService {
     /// Stop serving an environment: requests presenting any of its keys
     /// are rejected, and everything cached for it is cleared.
     pub async fn remove_environment(&self, environment_key: &str) {
-        let _update = self.environment_update.lock().await;
         let Some(keys) = self.environments.remove(environment_key) else {
             return;
         };
@@ -267,9 +261,9 @@ impl EnvironmentService {
 
         let mut rejection = None;
 
-        for upstream_environment_key in self.upstream_environment_keys(keys) {
+        for server_key in keys.server_keys.iter().filter(|key| key.is_valid()) {
             let fetched = match self
-                .fetch_document(upstream_environment_key, if_modified_since.clone())
+                .fetch_document(&server_key.key, if_modified_since.clone())
                 .await
             {
                 Ok(fetched) => fetched,
@@ -309,18 +303,6 @@ impl EnvironmentService {
         }))
     }
 
-    fn upstream_environment_keys<'a>(&self, keys: &'a EnvironmentKeys) -> Vec<&'a str> {
-        keys.server_keys
-            .iter()
-            .filter(|server_key| server_key.is_valid())
-            .map(|server_key| server_key.key.as_str())
-            .collect()
-    }
-
-    fn environment_document_url(&self) -> String {
-        format!("{}/environment-document/", self.settings.api_url)
-    }
-
     /// Fetch the (paginated) environment document for `environment_key`.
     /// Returns `Ok(None)` on 304 Not Modified.
     async fn fetch_document(
@@ -328,7 +310,7 @@ impl EnvironmentService {
         environment_key: &str,
         if_modified_since: Option<String>,
     ) -> Result<Option<serde_json::Value>> {
-        let mut next_url = self.environment_document_url();
+        let mut next_url = format!("{}/environment-document/", self.settings.api_url);
         let mut document: Option<serde_json::Value> = None;
         let started_at = Instant::now();
         let mut warned_slow = false;
