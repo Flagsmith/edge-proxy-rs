@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.12.0](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.11.1...v0.12.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* Load environments on first request and remove proxy_key ([#80](https://github.com/Flagsmith/edge-proxy-rs/issues/80))
+
+### Features
+
+* Load environments on first request and remove proxy_key ([#80](https://github.com/Flagsmith/edge-proxy-rs/issues/80)) ([3c7f07a](https://github.com/Flagsmith/edge-proxy-rs/commit/3c7f07ae40168c351d9b65e9eb07a3281f3737e2))
+
+
+### Bug Fixes
+
+* **edge-proxy:** bump the Rust flag engine to 0.7.3 ([#77](https://github.com/Flagsmith/edge-proxy-rs/issues/77)) ([dd34b87](https://github.com/Flagsmith/edge-proxy-rs/commit/dd34b8711a93f0168272a2257d792bb448bb2265))
+
+
+### CI
+
+* Let Renovate bump flagsmith-flag-engine ([#78](https://github.com/Flagsmith/edge-proxy-rs/issues/78)) ([36a77b6](https://github.com/Flagsmith/edge-proxy-rs/commit/36a77b6b12da88411396742c00f843dd34168b65))
+
 ## [0.11.1](https://github.com/Flagsmith/edge-proxy-rs/compare/v0.11.0...v0.11.1) (2026-12-31)
 
 
