@@ -196,6 +196,7 @@ mod tests {
             key: &str,
         ) -> anyhow::Result<Option<(EnvironmentKeys, Value)>> {
             self.lookups.lock().push(key.to_string());
+            tokio::task::yield_now().await;
             if self.unavailable.load(Relaxed) {
                 return Err(anyhow::anyhow!("Database permission denied")
                     .context("Cannot look up environment"));
@@ -347,21 +348,24 @@ mod tests {
         let (snapshot_taken, resume) = source.pause_refresh.as_ref().unwrap();
 
         // When
-        let (refreshed, ()) =
+        let (refreshed, lookup_started_before_refresh_resumed) =
             tokio::join!(state.environments.refresh_environment_caches(), async {
                 snapshot_taken.notified().await;
                 let mut load = std::pin::pin!(state.environments.load_if_unknown(SERVER_KEY));
                 let first_poll = poll_fn(|cx| Poll::Ready(load.as_mut().poll(cx))).await;
+                let started = !source.lookups.lock().is_empty();
                 resume.notify_one();
                 if let Poll::Ready(result) = first_poll {
                     result.unwrap();
                 } else {
                     load.await.unwrap();
                 }
+                started
             });
 
         // Then
         assert!(refreshed);
+        assert!(!lookup_started_before_refresh_resumed);
         assert!(state.environments.resolve(SERVER_KEY).is_some());
         flags(&server, SERVER_KEY).await.assert_status_ok();
         assert_eq!(*source.lookups.lock(), [SERVER_KEY]);
