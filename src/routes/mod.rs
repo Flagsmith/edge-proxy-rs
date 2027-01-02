@@ -7,7 +7,7 @@ pub mod identities;
 use crate::config::AppSettings;
 use crate::environments::{EnvironmentDocumentSource, EnvironmentSource};
 use crate::identities::{IdentityStore, IdentityTracker};
-use crate::middleware::{cors, usage};
+use crate::middleware::{cors, load, usage};
 use crate::services::EnvironmentService;
 use crate::state::AppState;
 use crate::usage::UsageTracker;
@@ -69,11 +69,6 @@ pub(crate) fn create_router_with_hooks(settings: AppSettings, hooks: Hooks) -> (
     };
 
     let router = Router::new()
-        // Health check routes
-        .route("/health", get(health::health_check))
-        .route("/proxy/health", get(health::health_check))
-        .route("/proxy/health/readiness", get(health::health_check))
-        .route("/proxy/health/liveness", get(health::liveness_check))
         // Flags routes (with and without trailing slash)
         .route(FLAGS_PATH, get(flags::get_flags))
         // Identities routes (with and without trailing slash)
@@ -85,7 +80,12 @@ pub(crate) fn create_router_with_hooks(settings: AppSettings, hooks: Hooks) -> (
             get(environment_document::get_environment_document),
         )
         // Middleware layers
-        .layer(from_fn_with_state(state.clone(), usage::track_usage))
+        .route_layer(from_fn_with_state(state.clone(), usage::track_usage))
+        .route_layer(from_fn_with_state(state.clone(), load::load_environment))
+        .route("/health", get(health::health_check))
+        .route("/proxy/health", get(health::health_check))
+        .route("/proxy/health/readiness", get(health::health_check))
+        .route("/proxy/health/liveness", get(health::liveness_check))
         .layer(CompressionLayer::new())
         .layer(cors)
         .layer(map_response(cors::merge_vary))

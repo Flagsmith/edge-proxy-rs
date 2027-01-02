@@ -49,16 +49,26 @@ impl EnvironmentKeys {
     }
 }
 
-/// Tells the proxy which environments to serve. The proxy asks once per
-/// poll and serves these environments on top of the statically configured
-/// ones.
+/// Supplies environments on demand or lists environments to serve eagerly.
 #[async_trait]
 pub trait EnvironmentSource: Send + Sync {
     /// An environment missing from the list stops being served, so return
     /// an error when the full list is not known: on an error the proxy
     /// keeps serving what it has. Keep each environment's server keys in a
     /// stable order, because a reordered list counts as a change.
-    async fn environments(&self) -> anyhow::Result<Vec<EnvironmentKeys>>;
+    async fn environments(&self) -> anyhow::Result<Vec<EnvironmentKeys>> {
+        Ok(Vec::new())
+    }
+
+    /// Find an environment by its client or active server key. Return an error
+    /// if the source cannot tell whether the key exists. The proxy refreshes
+    /// on-demand environments by looking them up again by client key.
+    async fn find_environment(
+        &self,
+        _key: &str,
+    ) -> anyhow::Result<Option<(EnvironmentKeys, Value)>> {
+        Ok(None)
+    }
 }
 
 /// Supplies environment documents from an alternative backend.
@@ -144,6 +154,22 @@ impl EnvironmentIndex {
         }
 
         Some(keys)
+    }
+
+    pub(crate) fn contains(&self, key: &str) -> bool {
+        self.environment_keys_by_any_key.read().contains_key(key)
+    }
+
+    pub(crate) fn conflicts(&self, keys: &EnvironmentKeys) -> bool {
+        let index = self.environment_keys_by_any_key.read();
+        self.is_protected(keys)
+            || std::iter::once(keys.client_key.as_str())
+                .chain(keys.server_keys.iter().map(|key| key.key.as_str()))
+                .any(|key| {
+                    index
+                        .get(key)
+                        .is_some_and(|current| current.client_key != keys.client_key)
+                })
     }
 
     /// Insert or replace an environment's keys. Server keys the

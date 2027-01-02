@@ -16,9 +16,10 @@ use flagsmith_flag_engine::engine_eval::{FlagResult, add_identity_to_context};
 use flagsmith_flag_engine::identities::Trait as FlagsmithTrait;
 use reqwest::header::HeaderMap;
 use reqwest::{Client, Url};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, error, info, warn};
 
 /// Identifies the proxy to the Flagsmith API, which breaks usage down by
@@ -31,6 +32,7 @@ pub struct EnvironmentService {
     pub settings: AppSettings,
     pub last_updated_at: Arc<RwLock<Option<DateTime<Utc>>>>,
     environments: EnvironmentIndex,
+    on_demand: Mutex<HashSet<String>>,
     identity_store: Option<Arc<dyn IdentityStore>>,
     identity_tracker: Option<Arc<dyn IdentityTracker>>,
     environment_source: Option<Arc<dyn EnvironmentSource>>,
@@ -54,6 +56,7 @@ impl EnvironmentService {
             settings,
             last_updated_at: Arc::new(RwLock::new(None)),
             environments,
+            on_demand: Mutex::default(),
             identity_store: None,
             identity_tracker: None,
             environment_source: None,
@@ -77,8 +80,7 @@ impl EnvironmentService {
         self
     }
 
-    /// Serves the environments `environment_source` lists on top of the
-    /// statically configured ones.
+    /// Supplies additional environments to serve.
     pub fn with_environment_source(
         mut self,
         environment_source: Arc<dyn EnvironmentSource>,
@@ -95,9 +97,48 @@ impl EnvironmentService {
         self
     }
 
+    pub async fn load_if_unknown(&self, key: &str) -> Result<()> {
+        let Some(source) = &self.environment_source else {
+            return Ok(());
+        };
+        if self.environments.contains(key) {
+            return Ok(());
+        }
+
+        let mut on_demand = self.on_demand.lock().await;
+        if self.environments.contains(key) {
+            return Ok(());
+        }
+
+        let found = source.find_environment(key).await.map_err(|_| {
+            error!("Environment source lookup failed");
+            EdgeProxyError::ServiceUnavailable("Environment source unavailable".to_string())
+        })?;
+        let Some((keys, document)) = found else {
+            return Ok(());
+        };
+        let matches_key = key == keys.client_key
+            || keys
+                .server_keys
+                .iter()
+                .any(|server_key| server_key.key == key && server_key.is_valid());
+        if matches_key && self.can_serve(&keys) && !self.environments.conflicts(&keys) {
+            self.cache.put_environment(&keys.client_key, document).await;
+            on_demand.insert(keys.client_key.clone());
+            self.environments.insert(keys);
+        }
+        Ok(())
+    }
+
     pub async fn refresh_environment_caches(&self) -> bool {
-        let mut all_success = self.sync_environment_source().await;
-        let environments = self.environments.snapshot();
+        let mut on_demand = self.on_demand.lock().await;
+        let mut all_success = self.sync_environment_source(&mut on_demand).await;
+        let environments: Vec<_> = self
+            .environments
+            .snapshot()
+            .into_iter()
+            .filter(|keys| !on_demand.contains(&keys.client_key))
+            .collect();
         let mut source_documents = if let Some(source) = &self.environment_document_source {
             let client_keys: Vec<_> = environments
                 .iter()
@@ -147,9 +188,11 @@ impl EnvironmentService {
     /// Stop serving an environment: requests presenting any of its keys
     /// are rejected, and everything cached for it is cleared.
     pub async fn remove_environment(&self, environment_key: &str) {
+        let mut on_demand = self.on_demand.lock().await;
         let Some(keys) = self.environments.remove(environment_key) else {
             return;
         };
+        on_demand.remove(&keys.client_key);
         self.cache.remove_environment(&keys.client_key).await;
         info!("Environment removed for key: {}", keys.client_key);
     }
@@ -159,7 +202,7 @@ impl EnvironmentService {
     /// current set untouched — an outage can never wipe the proxy. An
     /// environment is removed only when a successful answer no longer
     /// lists it.
-    async fn sync_environment_source(&self) -> bool {
+    async fn sync_environment_source(&self, on_demand: &mut HashSet<String>) -> bool {
         let Some(environment_source) = &self.environment_source else {
             return true;
         };
@@ -175,13 +218,11 @@ impl EnvironmentService {
             }
         };
 
-        // With a proxy key, documents are fetched by client-side key, so an
-        // environment needs no server-side key.
-        let has_proxy_key = self.settings.proxy_key.is_some();
-        let desired: Vec<EnvironmentKeys> = environments
+        let mut desired: Vec<EnvironmentKeys> = environments
             .into_iter()
+            .filter(|keys| !on_demand.contains(&keys.client_key))
             .filter(|keys| {
-                let usable = has_proxy_key || keys.valid_server_key().is_some();
+                let usable = self.can_serve(keys);
                 if !usable {
                     debug!(
                         "Skipping environment {}: no usable server-side key",
@@ -191,9 +232,31 @@ impl EnvironmentService {
                 usable
             })
             .collect();
+        let mut all_success = true;
+        for client_key in on_demand.iter() {
+            match environment_source.find_environment(client_key).await {
+                Ok(Some((keys, document)))
+                    if keys.client_key == *client_key && self.can_serve(&keys) =>
+                {
+                    if !self.environments.conflicts(&keys) {
+                        self.cache.put_environment(client_key, document).await;
+                        desired.push(keys);
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    error!("Environment source refresh lookup failed");
+                    all_success = false;
+                    if let Some(keys) = self.resolve(client_key) {
+                        desired.push((*keys).clone());
+                    }
+                }
+            }
+        }
         let result = self.environments.sync_to(desired);
 
         for keys in &result.removed {
+            on_demand.remove(&keys.client_key);
             self.cache.remove_environment(&keys.client_key).await;
             info!(
                 "Environment removed by the environment source: {}",
@@ -208,7 +271,11 @@ impl EnvironmentService {
             );
         }
 
-        true
+        all_success
+    }
+
+    fn can_serve(&self, keys: &EnvironmentKeys) -> bool {
+        self.environment_document_source.is_some() || keys.valid_server_key().is_some()
     }
 
     pub fn resolve(&self, environment_key: &str) -> Option<Arc<EnvironmentKeys>> {
@@ -274,9 +341,6 @@ impl EnvironmentService {
     }
 
     fn upstream_environment_keys<'a>(&self, keys: &'a EnvironmentKeys) -> Vec<&'a str> {
-        if self.settings.proxy_key.is_some() {
-            return vec![&keys.client_key];
-        }
         keys.server_keys
             .iter()
             .filter(|server_key| server_key.is_valid())
@@ -285,12 +349,7 @@ impl EnvironmentService {
     }
 
     fn environment_document_url(&self) -> String {
-        let path = if self.settings.proxy_key.is_some() {
-            "proxy/environment-document"
-        } else {
-            "environment-document"
-        };
-        format!("{}/{}/", self.settings.api_url, path)
+        format!("{}/environment-document/", self.settings.api_url)
     }
 
     /// Fetch the (paginated) environment document for `environment_key`.
@@ -312,9 +371,6 @@ impl EnvironmentService {
                 .client
                 .get(&next_url)
                 .header("X-Environment-Key", environment_key);
-            if let Some(proxy_key) = &self.settings.proxy_key {
-                request = request.header("X-Proxy-Key", proxy_key);
-            }
             // If-Modified-Since is meaningful only on the first request; the
             // upstream pagination cursor (page_id) drives subsequent fetches.
             if document.is_none() {

@@ -147,6 +147,309 @@ mod tests {
         TestServer::new(app).unwrap()
     }
 
+    #[derive(Default)]
+    struct OnDemandSource {
+        documents: Mutex<Vec<(crate::environments::EnvironmentKeys, Value)>>,
+        lookups: Mutex<Vec<String>>,
+        unavailable: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::environments::EnvironmentSource for OnDemandSource {
+        async fn find_environment(
+            &self,
+            key: &str,
+        ) -> anyhow::Result<Option<(crate::environments::EnvironmentKeys, Value)>> {
+            self.lookups.lock().push(key.to_string());
+            tokio::task::yield_now().await;
+            anyhow::ensure!(!self.unavailable.load(std::sync::atomic::Ordering::Relaxed));
+            Ok(self
+                .documents
+                .lock()
+                .iter()
+                .find(|(keys, _)| {
+                    key == keys.client_key
+                        || keys
+                            .server_keys
+                            .iter()
+                            .any(|server| server.key == key && server.is_valid())
+                })
+                .cloned())
+        }
+    }
+
+    impl OnDemandSource {
+        fn add(&self, client: &str, server: &str) {
+            use crate::environments::{EnvironmentKeys, ServerKey};
+            let mut document = document_body();
+            document["api_key"] = json!(client);
+            self.documents.lock().push((
+                EnvironmentKeys {
+                    client_key: client.to_string(),
+                    server_keys: vec![ServerKey {
+                        key: server.to_string(),
+                        active: true,
+                        expires_at: None,
+                    }],
+                },
+                document,
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_requests_load_only_the_requested_environment_and_all_are_counted() {
+        // Given
+        let source = Arc::new(OnDemandSource::default());
+        source.add(CLIENT_KEY, SERVER_KEY);
+        source.add("other_client", "ser.other");
+        let tracker = Arc::new(RecordingTracker::default());
+        let (app, state) = create_router_with_hooks(
+            AppSettings::default(),
+            Hooks {
+                environment_source: Some(source.clone()),
+                usage_tracker: Some(tracker.clone()),
+                ..Hooks::default()
+            },
+        );
+        assert!(state.environments.refresh_environment_caches().await);
+        assert!(source.lookups.lock().is_empty());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/v1/flags/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        // When
+        let http = reqwest::Client::new();
+        let mut requests = tokio::task::JoinSet::new();
+        for _ in 0..50 {
+            let request = http.get(&url).header("X-Environment-Key", SERVER_KEY);
+            requests.spawn(async move { request.send().await.unwrap().status() });
+        }
+
+        // Then
+        while let Some(result) = requests.join_next().await {
+            assert_eq!(result.unwrap(), StatusCode::OK);
+        }
+        assert_eq!(*source.lookups.lock(), [SERVER_KEY]);
+        assert!(state.environments.resolve("other_client").is_none());
+        assert_eq!(
+            tracker.calls(),
+            vec![(CLIENT_KEY.to_string(), Resource::Flags); 50]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn refresh_updates_flags_and_rejects_disabled_keys_and_deleted_environments() {
+        // Given
+        let source = Arc::new(OnDemandSource::default());
+        source.add(CLIENT_KEY, SERVER_KEY);
+        source.add("deleted_client", "ser.deleted");
+        let (app, state) = create_router_with_hooks(
+            AppSettings::default(),
+            Hooks {
+                environment_source: Some(source.clone()),
+                ..Hooks::default()
+            },
+        );
+        let server = TestServer::new(app).unwrap();
+        for key in [SERVER_KEY, "deleted_client"] {
+            server
+                .get("/api/v1/flags")
+                .add_header("X-Environment-Key", key)
+                .await
+                .assert_status_ok();
+        }
+        {
+            let mut documents = source.documents.lock();
+            documents.pop();
+            let (keys, document) = &mut documents[0];
+            let mut replacement = keys.server_keys[0].clone();
+            replacement.key = "ser.replacement".to_string();
+            keys.server_keys[0].active = false;
+            keys.server_keys.push(replacement);
+            document["feature_states"][0]["feature_state_value"] = json!("changed_value");
+        }
+
+        // When
+        assert!(state.environments.refresh_environment_caches().await);
+        let flags = server
+            .get("/api/v1/flags")
+            .add_header("X-Environment-Key", CLIENT_KEY)
+            .await;
+
+        // Then
+        flags.assert_status_ok();
+        assert_eq!(
+            flags.json::<Value>()[0]["feature_state_value"],
+            "changed_value"
+        );
+        for key in [SERVER_KEY, "deleted_client", "ser.deleted"] {
+            server
+                .get("/api/v1/flags")
+                .add_header("X-Environment-Key", key)
+                .await
+                .assert_status(StatusCode::UNAUTHORIZED);
+        }
+        assert!(
+            state
+                .environments
+                .cache
+                .get_environment("deleted_client")
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn an_outage_only_blocks_environments_that_have_not_loaded() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        // Given
+        let source = Arc::new(OnDemandSource::default());
+        source.add(CLIENT_KEY, SERVER_KEY);
+        source.add("other_client", "ser.other");
+        let (app, state) = create_router_with_hooks(
+            AppSettings::default(),
+            Hooks {
+                environment_source: Some(source.clone()),
+                ..Hooks::default()
+            },
+        );
+        let server = TestServer::new(app).unwrap();
+        server
+            .get("/api/v1/flags")
+            .add_header("X-Environment-Key", CLIENT_KEY)
+            .await
+            .assert_status_ok();
+
+        // When
+        source.unavailable.store(true, Relaxed);
+        let refreshed = state.environments.refresh_environment_caches().await;
+        let cached = server
+            .get("/api/v1/flags")
+            .add_header("X-Environment-Key", SERVER_KEY)
+            .await;
+        let cold = server
+            .get("/api/v1/flags")
+            .add_header("X-Environment-Key", "other_client")
+            .await;
+        source.unavailable.store(false, Relaxed);
+        let recovered = server
+            .get("/api/v1/flags")
+            .add_header("X-Environment-Key", "other_client")
+            .await;
+
+        // Then
+        assert!(!refreshed);
+        cached.assert_status_ok();
+        cold.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+        recovered.assert_status_ok();
+        assert!(logs_contain("Environment source refresh lookup failed"));
+        assert!(logs_contain("Environment source lookup failed"));
+    }
+
+    #[async_trait::async_trait]
+    impl crate::environments::EnvironmentDocumentSource for OnDemandSource {
+        async fn environment_documents(
+            &self,
+            client_keys: &[&str],
+        ) -> std::collections::HashMap<String, Arc<Value>> {
+            assert!(client_keys.is_empty());
+            std::collections::HashMap::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_environment_without_a_server_key_requires_a_document_source() {
+        // Given
+        let source = Arc::new(OnDemandSource::default());
+        source.add(CLIENT_KEY, SERVER_KEY);
+        source.documents.lock()[0].0.server_keys.clear();
+        let (with_document_source, state) = create_router_with_hooks(
+            AppSettings::default(),
+            Hooks {
+                environment_source: Some(source.clone()),
+                environment_document_source: Some(source.clone()),
+                ..Hooks::default()
+            },
+        );
+        let (without_document_source, _) = create_router_with_hooks(
+            AppSettings::default(),
+            Hooks {
+                environment_source: Some(source),
+                ..Hooks::default()
+            },
+        );
+        let with_document_source = TestServer::new(with_document_source).unwrap();
+        let without_document_source = TestServer::new(without_document_source).unwrap();
+
+        // When
+        let direct = with_document_source
+            .get("/api/v1/flags")
+            .add_header("X-Environment-Key", CLIENT_KEY)
+            .await;
+        let upstream = without_document_source
+            .get("/api/v1/flags")
+            .add_header("X-Environment-Key", CLIENT_KEY)
+            .await;
+        let refreshed = state.environments.refresh_environment_caches().await;
+
+        // Then
+        direct.assert_status_ok();
+        upstream.assert_status(StatusCode::UNAUTHORIZED);
+        assert!(refreshed);
+        with_document_source
+            .get("/api/v1/flags")
+            .add_header("X-Environment-Key", CLIENT_KEY)
+            .await
+            .assert_status_ok();
+    }
+
+    #[tokio::test]
+    async fn an_on_demand_key_cannot_replace_a_configured_environment() {
+        // Given
+        let upstream = MockServer::start().await;
+        mount_document(&upstream).await;
+        let source = Arc::new(OnDemandSource::default());
+        source.add(CLIENT_KEY, "ser.from_source");
+        source.documents.lock()[0].1["feature_states"][0]["feature_state_value"] =
+            json!("source_value");
+        let settings = AppSettings {
+            api_url: upstream.uri(),
+            environment_key_pairs: vec![environment_key_pair(CLIENT_KEY, SERVER_KEY)],
+            ..AppSettings::default()
+        };
+        let (app, state) = create_router_with_hooks(
+            settings,
+            Hooks {
+                environment_source: Some(source),
+                ..Hooks::default()
+            },
+        );
+        assert!(state.environments.refresh_environment_caches().await);
+        let server = TestServer::new(app).unwrap();
+
+        // When
+        let alternate = server
+            .get("/api/v1/flags")
+            .add_header("X-Environment-Key", "ser.from_source")
+            .await;
+        let configured = server
+            .get("/api/v1/flags")
+            .add_header("X-Environment-Key", SERVER_KEY)
+            .await;
+
+        // Then
+        alternate.assert_status(StatusCode::UNAUTHORIZED);
+        configured.assert_status_ok();
+        assert_eq!(
+            configured.json::<Value>()[0]["feature_state_value"],
+            "config_value"
+        );
+    }
+
     #[tokio::test]
     async fn served_requests_are_tracked_once_each_under_the_client_key() {
         // Given
